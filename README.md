@@ -15,7 +15,7 @@ Sort containers, put everything away in one click, and find any stored item from
 ![](media/lock.gif)
 
 ## Requirements
-- [MISERY Mod Hub](https://github.com/SkillerDankOP/misery-mod-hub): subscribe and run its installer once. Settings are under Settings, then Mods.
+- [MISERY Mod Hub](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015797): subscribe and run its installer once. Settings are under Settings, then Mods.
 
 ## Notes
 - Items move through the game's own inventory actions. Nothing is written into your save.
@@ -24,3 +24,6 @@ Sort containers, put everything away in one click, and find any stored item from
 
 ## Source and issues
 [github.com/SkillerDankOP/misery-storage-overhaul](https://github.com/SkillerDankOP/misery-storage-overhaul)
+
+## Steam Workshop
+[Storage Overhaul: Sort, Deposit, Base Overview](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015855)
