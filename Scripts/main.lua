@@ -1,0 +1,1040 @@
+local Core = require("storage_core")
+local UI = require("storage_ui")
+local Jobs = require("storage_jobs")
+local Plan = require("sortplan")
+local Overview = require("storage_overview")
+local Modal = require("MiseryModal")
+local Markers = require("storage_markers")
+local Locks = require("storage_locks")
+
+collectgarbage("generational")
+
+local TAG = "[MiseryStorage] "
+local function log(message) print(TAG .. message .. "\n") end
+local valid, try, isInstance = Core.valid, Core.try, Core.isInstance
+local CATEGORIES = Core.CATEGORIES
+
+local settings = Hub.settings({
+    title = "Storage",
+    {
+        key = "sort_mode", label = "Sort by", type = "choice", default = "category",
+        choices = {
+            { value = "category", label = "Category" }, { value = "name", label = "Name" },
+            { value = "size", label = "Size" }, { value = "weight", label = "Weight" },
+        },
+    },
+    { key = "merge_stacks", label = "Merge stacks", type = "toggle", default = true },
+    { key = "use_pockets", label = "Use own bags", type = "toggle", default = true },
+    { key = "dim_opacity", label = "Filter dimming", type = "number", min = 0.05, max = 0.6, step = 0.05, default = 0.2, display = "percent" },
+    { key = "base_radius", label = "Base radius (m)", type = "number", min = 10, max = 300, step = 10, default = 60 },
+    { key = "deposit_matching", label = "Deposit to same items", type = "toggle", default = true },
+    { key = "deposit_anywhere", label = "Deposit leftovers anywhere", type = "toggle", default = true },
+    {
+        key = "markers", label = "Container markers", type = "choice", default = "all",
+        choices = { { value = "all", label = "Roles and guesses" }, { value = "roles", label = "Roles only" }, { value = "off", label = "Off" } },
+    },
+    { key = "marker_distance", label = "Marker distance (m)", type = "number", min = 2, max = 30, step = 1, default = 8 },
+})
+
+local ROLES = { { key = "none", label = "No role" } }
+for index = 2, #CATEGORIES - 1 do ROLES[#ROLES + 1] = { key = CATEGORIES[index].key, label = CATEGORIES[index].label } end
+local function roleIndex(key)
+    for index, role in ipairs(ROLES) do if role.key == key then return index end end
+    return 1
+end
+
+local COMPARE = {
+    category = function(a, b) return a.category < b.category end,
+    name = function(a, b) return a.name < b.name end,
+    size = function(a, b) return a.w * a.h > b.w * b.h end,
+    weight = function(a, b) return a.weight > b.weight end,
+}
+
+local function annotate(items)
+    for _, item in ipairs(items) do
+        item.category = Core.categoryOf(item.id)
+        item.name = Core.displayName(item.id):lower()
+        item.weight = Core.unitWeight(item.id) * item.amount
+    end
+end
+
+local function ordered(items, mode)
+    annotate(items)
+    local primary = COMPARE[mode] or COMPARE.category
+    local list = {}
+    for _, item in ipairs(items) do list[#list + 1] = item end
+    table.sort(list, function(a, b)
+        if primary(a, b) then return true end
+        if primary(b, a) then return false end
+        if a.category ~= b.category then return a.category < b.category end
+        if a.name ~= b.name then return a.name < b.name end
+        if a.amount ~= b.amount then return a.amount > b.amount end
+        return a.root < b.root
+    end)
+    return list
+end
+
+local function bySize(items)
+    local list = {}
+    for _, item in ipairs(items) do list[#list + 1] = item end
+    table.sort(list, function(a, b)
+        if a.category ~= b.category then return a.category < b.category end
+        if a.w * a.h ~= b.w * b.h then return a.w * a.h > b.w * b.h end
+        return a.root < b.root
+    end)
+    return list
+end
+
+local function copyOccupancy(occupied)
+    local copy = {}
+    for index, holder in pairs(occupied or {}) do copy[index] = holder end
+    return copy
+end
+
+local function markCells(occupancy, cells, key)
+    for _, index in ipairs(cells) do occupancy[index] = key end
+end
+
+local function mergePair(items, skip)
+    local groups = {}
+    for _, item in ipairs(items) do
+        local limit = Core.maxStack(item.id)
+        if limit > 1 and item.amount < limit and not skip[item.id] then
+            groups[item.id] = groups[item.id] or {}
+            table.insert(groups[item.id], item)
+        end
+    end
+    for id, stacks in pairs(groups) do
+        if #stacks > 1 then
+            table.sort(stacks, function(a, b)
+                if a.amount ~= b.amount then return a.amount > b.amount end
+                return a.root < b.root
+            end)
+            return id, stacks[#stacks], stacks[1]
+        end
+    end
+end
+
+local function returnParked(target, steps, failedIndex)
+    for index = failedIndex - 1, 1, -1 do
+        local step = steps[index]
+        if step.to:GetAddress() ~= target:GetAddress() then
+            local state = Core.rootState(step.to, step.toRoot)
+            if state and state.occupied and state.root == step.toRoot and state.id == step.id then
+                local grid, items, occupied = Core.capture(target)
+                if grid then
+                    local item = { key = "back", w = 1, h = 1, rotated = state.rotated }
+                    for _, candidate in ipairs(select(2, Core.capture(step.to)) or {}) do
+                        if candidate.root == step.toRoot then item = candidate end
+                    end
+                    local root, rotated = Plan.findFree(grid, occupied, item)
+                    local player = Core.playerInventory()
+                    if root and valid(player) then
+                        player:ServerMoveItem(Core.slot(step.to, step.toRoot), Core.slot(target, root), rotated, false, 0)
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function unlocked(inventory, items)
+    local locked = Core.lockedCells(inventory)
+    if next(locked) == nil then return items end
+    local list = {}
+    for _, item in ipairs(items) do
+        if not Core.itemLocked(locked, item) then list[#list + 1] = item end
+    end
+    return list
+end
+
+local function sortStepper(target, player)
+    local phase = settings.merge_stacks and "merge" or "plan"
+    local skip, mergeSteps, pending, sequence = {}, 0, nil, nil
+    return function()
+        if not valid(target) then return "failed", "container vanished" end
+        if phase == "merge" then
+            local grid, captured = Core.capture(target)
+            if not grid then return "failed", captured end
+            local items = unlocked(target, captured)
+            if pending then
+                pending.waited = pending.waited + 1
+                local total = 0
+                for _, item in ipairs(items) do if item.id == pending.id then total = total + item.amount end end
+                if total ~= pending.total then return "failed", "merge changed the total of " .. pending.id end
+                local source = Core.rootState(target, pending.from)
+                local moved = not (source and source.occupied and source.root == pending.from and source.id == pending.id and source.amount == pending.amount)
+                if moved then pending = nil
+                elseif pending.waited > 120 then skip[pending.id] = true; pending = nil
+                else return "running" end
+            end
+            mergeSteps = mergeSteps + 1
+            local id, source, destination = mergePair(items, skip)
+            if not id or mergeSteps > 200 then phase = "plan"; return "running" end
+            local total = 0
+            for _, item in ipairs(items) do if item.id == id then total = total + item.amount end end
+            pending = { id = id, from = source.root, amount = source.amount, total = total, waited = 0 }
+            player:ServerMoveItem(Core.slot(target, source.root), Core.slot(target, destination.root), source.rotated, false, 0)
+            return "running"
+        elseif phase == "plan" then
+            local grid, captured = Core.capture(target)
+            if not grid then return "failed", captured end
+            local items = unlocked(target, captured)
+            Core.blockLocked(grid, target)
+            if #items < 2 then return "done", "SORTED" end
+            local buffers, inventories = {}, { main = target }
+            if settings.use_pockets then
+                for _, own in ipairs(Core.ownInventories()) do
+                    if own.inventory:GetAddress() ~= target:GetAddress() then
+                        local bufferGrid, _, occupied = Core.capture(own.inventory)
+                        if bufferGrid then
+                            Core.blockLocked(bufferGrid, own.inventory)
+                            buffers[#buffers + 1] = { grid = bufferGrid, occupied = occupied }
+                            inventories["buffer" .. #buffers] = own.inventory
+                        end
+                    end
+                end
+            end
+            local targets = Plan.layout(grid, ordered(items, settings.sort_mode)) or Plan.layout(grid, bySize(items))
+            if not targets then return "done", "NO FIT" end
+            local moves, problem = Plan.moves(grid, items, targets, buffers)
+            if not moves then log("plan failed: " .. tostring(problem)); return "done", "NO ROOM" end
+            if #moves == 0 then return "done", "SORTED" end
+            local steps = {}
+            for _, move in ipairs(moves) do
+                steps[#steps + 1] = {
+                    kind = "place", from = inventories[move.fromGrid], fromRoot = move.fromRoot,
+                    to = inventories[move.toGrid], toRoot = move.toRoot, rotated = move.rotated, id = move.id,
+                }
+            end
+            log(string.format("sorting %d items with %d moves (%s)", #items, #moves, settings.sort_mode))
+            sequence = Jobs.sequence(player, steps, {
+                doneMessage = "SORTED",
+                onAbort = function(index) returnParked(target, steps, index) end,
+            })
+            phase = "moves"
+            return "running"
+        end
+        return sequence()
+    end
+end
+
+local refused = {}
+local function refusalKey(kind, id, inventory) return kind .. "|" .. id .. "|" .. inventory:GetAddress() end
+local function rememberRefusal(step) refused[refusalKey(step.kind, step.id, step.to)] = true end
+local function isRefused(kind, id, inventory) return refused[refusalKey(kind, id, inventory)] == true end
+
+local CAPTURES_PER_FRAME, SCAN_PER_FRAME = 12, 100
+
+local function scanThen(build)
+    local scan, following, list, snaps, position = nil, nil, nil, {}, 1
+    return function()
+        if following then return following() end
+        if not list then
+            list = Core.cachedContainers(settings.base_radius)
+            if not list then
+                scan = scan or Core.scanner(settings.base_radius)
+                if not scan.here then return "failed", "no player position" end
+                if not scan.step(SCAN_PER_FRAME) then return "running" end
+                Core.remember(scan.list, settings.base_radius)
+                list = scan.list
+            end
+            return "running"
+        end
+        if position <= #list then
+            local last = math.min(#list, position + CAPTURES_PER_FRAME - 1)
+            for index = position, last do
+                local entry = list[index]
+                if valid(entry.inventory) then
+                    local grid, items, occupied = Core.capture(entry.inventory)
+                    if grid then snaps[entry] = { grid = grid, items = items, occupied = occupied } end
+                end
+            end
+            position = last + 1
+            return "running"
+        end
+        local stepper, message = build(list, snaps)
+        if not stepper then return "done", message end
+        following = stepper
+        return "running"
+    end
+end
+
+local function snapshot(snaps, entry)
+    local snap = snaps and snaps[entry]
+    if snap then return snap.grid, snap.items, snap.occupied end
+    return Core.capture(entry.inventory)
+end
+
+local function depositPlan(base, snaps)
+    local containers = {}
+    for _, entry in ipairs(base) do
+        local grid, items, occupied = snapshot(snaps, entry)
+        if grid then
+            containers[#containers + 1] = {
+                entry = entry, grid = grid, items = items, occupancy = copyOccupancy(occupied),
+                role = Core.roleOf(entry.key), holds = {},
+            }
+            for _, item in ipairs(items) do containers[#containers].holds[item.id] = true end
+        end
+    end
+    local carried = {}
+    for _, own in ipairs(Core.ownInventories()) do
+        local grid, items = Core.capture(own.inventory)
+        local locked = Core.lockedCells(own.inventory)
+        if grid then
+            for _, item in ipairs(items) do
+                if item.quick < 0 and not Core.itemLocked(locked, item) then
+                    item.inventory = own.inventory
+                    carried[#carried + 1] = item
+                end
+            end
+        end
+    end
+    annotate(carried)
+    table.sort(carried, function(a, b)
+        if a.category ~= b.category then return a.category < b.category end
+        return a.name < b.name
+    end)
+    local steps, counter = {}, 0
+    for _, item in ipairs(carried) do
+        local done = false
+        local limit = Core.maxStack(item.id)
+        if limit > 1 then
+            for _, container in ipairs(containers) do
+                for _, stack in ipairs(container.items) do
+                    if not done and stack.id == item.id and stack.amount + item.amount <= limit
+                        and not isRefused("stack", item.id, container.entry.inventory) then
+                        steps[#steps + 1] = {
+                            kind = "stack", from = item.inventory, fromRoot = item.root, to = container.entry.inventory,
+                            toRoot = stack.root, rotated = stack.rotated, id = item.id,
+                        }
+                        stack.amount = stack.amount + item.amount
+                        done = true
+                    end
+                end
+                if done then break end
+            end
+        end
+        if not done then
+            local roleKey = CATEGORIES[item.category].key
+            local candidates = {}
+            for _, container in ipairs(containers) do
+                if container.role == roleKey then candidates[#candidates + 1] = container end
+            end
+            if settings.deposit_matching then
+                for _, container in ipairs(containers) do
+                    if container.role ~= roleKey and container.holds[item.id] then candidates[#candidates + 1] = container end
+                end
+            end
+            if settings.deposit_anywhere then
+                for _, container in ipairs(containers) do
+                    if container.role == "none" and not container.holds[item.id] then candidates[#candidates + 1] = container end
+                end
+            end
+            for _, container in ipairs(candidates) do
+                local root, rotated, cells
+                if not isRefused("place", item.id, container.entry.inventory) then
+                    root, rotated, cells = Plan.findFree(container.grid, container.occupancy, item)
+                end
+                if root then
+                    counter = counter + 1
+                    markCells(container.occupancy, cells, "deposit" .. counter)
+                    container.items[#container.items + 1] = { id = item.id, amount = item.amount, root = root, rotated = rotated }
+                    container.holds[item.id] = true
+                    steps[#steps + 1] = {
+                        kind = "place", from = item.inventory, fromRoot = item.root, to = container.entry.inventory,
+                        toRoot = root, rotated = rotated, id = item.id,
+                    }
+                    done = true
+                    break
+                end
+            end
+        end
+    end
+    return steps, #carried
+end
+
+local function splitSteps(record, place, stack, want, bags, counter)
+    local container = place.source.inventory
+    local grid, _, occupied = Core.capture(container)
+    local occupancy = copyOccupancy(occupied)
+    local function claim(target, targetGrid, targetOccupancy)
+        if isRefused("place", stack.id, target) then return nil end
+        local root, rotated, cells = Plan.findFree(targetGrid, targetOccupancy, stack)
+        if not root then return nil end
+        counter = counter + 1
+        markCells(targetOccupancy, cells, "split" .. counter)
+        return { inventory = target, root = root, rotated = rotated }
+    end
+    local function bagCell()
+        for _, bag in ipairs(bags) do
+            local cell = claim(bag.inventory, bag.grid, bag.occupancy)
+            if cell then return cell end
+        end
+    end
+    local function scratchCell()
+        return (grid and claim(container, grid, occupancy)) or bagCell()
+    end
+    local source = { cell = { inventory = container, root = stack.root, rotated = stack.rotated }, amount = stack.amount }
+    local ops, taken = Plan.takeAmount(source, want, bagCell, scratchCell)
+    local steps = {}
+    for _, op in ipairs(ops) do
+        steps[#steps + 1] = {
+            kind = op.kind, from = op.from.cell.inventory, fromRoot = op.from.cell.root, to = op.to.cell.inventory,
+            toRoot = op.to.cell.root, rotated = op.to.cell.rotated, id = record.id, amount = op.amount,
+        }
+    end
+    return steps, taken, counter
+end
+
+local function takePlan(record, place, amount)
+    local own = Core.ownInventories()
+    local bags = {}
+    for _, entry in ipairs(own) do
+        local grid, items, occupied = Core.capture(entry.inventory)
+        if grid then
+            bags[#bags + 1] = {
+                inventory = entry.inventory, grid = Core.blockLocked(grid, entry.inventory),
+                items = unlocked(entry.inventory, items), occupancy = copyOccupancy(occupied),
+            }
+        end
+    end
+    local steps, counter = {}, 0
+    local limit = Core.maxStack(record.id)
+    local remaining = math.min(amount or place.amount, place.amount)
+    local stacks = {}
+    for _, stack in ipairs(place.stacks) do stacks[#stacks + 1] = stack end
+    table.sort(stacks, function(a, b) return a.amount > b.amount end)
+    local used = {}
+    for _, stack in ipairs(stacks) do
+        if remaining <= 0 then break end
+        if stack.amount > remaining then goto continue end
+        used[stack] = true
+        remaining = remaining - stack.amount
+        local done = false
+        if limit > 1 then
+            for _, bag in ipairs(bags) do
+                for _, held in ipairs(bag.items) do
+                    if not done and held.id == stack.id and held.amount + stack.amount <= limit
+                        and not isRefused("stack", stack.id, bag.inventory) then
+                        steps[#steps + 1] = {
+                            kind = "stack", from = place.source.inventory, fromRoot = stack.root, to = bag.inventory,
+                            toRoot = held.root, rotated = held.rotated, id = stack.id,
+                        }
+                        held.amount = held.amount + stack.amount
+                        done = true
+                    end
+                end
+                if done then break end
+            end
+        end
+        if not done then
+            for _, bag in ipairs(bags) do
+                local root, rotated, cells
+                if not isRefused("place", stack.id, bag.inventory) then
+                    root, rotated, cells = Plan.findFree(bag.grid, bag.occupancy, stack)
+                end
+                if root then
+                    counter = counter + 1
+                    markCells(bag.occupancy, cells, "take" .. counter)
+                    bag.items[#bag.items + 1] = { id = stack.id, amount = stack.amount, root = root, rotated = rotated }
+                    steps[#steps + 1] = {
+                        kind = "place", from = place.source.inventory, fromRoot = stack.root, to = bag.inventory,
+                        toRoot = root, rotated = rotated, id = stack.id,
+                    }
+                    done = true
+                    break
+                end
+            end
+        end
+        if not done then remaining = remaining + stack.amount end
+        ::continue::
+    end
+    if remaining > 0 and limit > 1 then
+        local partial
+        for _, stack in ipairs(stacks) do
+            if not used[stack] and stack.amount > remaining and (not partial or stack.amount < partial.amount) then partial = stack end
+        end
+        if partial then
+            local more, taken
+            more, taken, counter = splitSteps(record, place, partial, remaining, bags, counter)
+            for _, step in ipairs(more) do steps[#steps + 1] = step end
+            remaining = remaining - taken
+        end
+    end
+    return steps, remaining
+end
+
+local function removeItem(occupancy, item)
+    for index, holder in pairs(occupancy) do
+        if holder == item.key then occupancy[index] = nil end
+    end
+end
+
+local function tidyPlan(base, snaps)
+    local containers, byRole = {}, {}
+    for _, entry in ipairs(base) do
+        local grid, items, occupied = snapshot(snaps, entry)
+        if grid then
+            local container = { entry = entry, grid = grid, items = items, occupancy = copyOccupancy(occupied), role = Core.roleOf(entry.key) }
+            annotate(items)
+            containers[#containers + 1] = container
+            if container.role ~= "none" then
+                byRole[container.role] = byRole[container.role] or {}
+                table.insert(byRole[container.role], container)
+            end
+        end
+    end
+    if next(byRole) == nil then return nil, "NO ROLES" end
+    table.sort(containers, function(a, b)
+        local aRole, bRole = a.role ~= "none", b.role ~= "none"
+        if aRole ~= bRole then return aRole end
+        return a.entry.distance < b.entry.distance
+    end)
+    local steps, touched, counter = {}, {}, 0
+    for _, source in ipairs(containers) do
+        for _, item in ipairs(source.items) do
+            local roleKey = CATEGORIES[item.category].key
+            local targets = byRole[roleKey]
+            if targets and source.role ~= roleKey and item.quick < 0 then
+                local done = false
+                local limit = Core.maxStack(item.id)
+                if limit > 1 then
+                    for _, target in ipairs(targets) do
+                        for _, stack in ipairs(target.items) do
+                            if not done and stack.id == item.id and stack.amount + item.amount <= limit
+                                and not isRefused("stack", item.id, target.entry.inventory) then
+                                steps[#steps + 1] = { kind = "stack", from = source.entry.inventory, fromRoot = item.root, to = target.entry.inventory, toRoot = stack.root, rotated = stack.rotated, id = item.id }
+                                stack.amount = stack.amount + item.amount
+                                touched[target] = true
+                                done = true
+                            end
+                        end
+                        if done then break end
+                    end
+                end
+                if not done then
+                    for _, target in ipairs(targets) do
+                        local root, rotated, cells
+                        if not isRefused("place", item.id, target.entry.inventory) then
+                            root, rotated, cells = Plan.findFree(target.grid, target.occupancy, item)
+                        end
+                        if root then
+                            counter = counter + 1
+                            markCells(target.occupancy, cells, "tidy" .. counter)
+                            target.items[#target.items + 1] = { id = item.id, amount = item.amount, root = root, rotated = rotated, category = item.category }
+                            steps[#steps + 1] = { kind = "place", from = source.entry.inventory, fromRoot = item.root, to = target.entry.inventory, toRoot = root, rotated = rotated, id = item.id }
+                            touched[target] = true
+                            done = true
+                            break
+                        end
+                    end
+                end
+                if done then
+                    removeItem(source.occupancy, item)
+                    touched[source] = true
+                end
+            end
+        end
+    end
+    local sortTargets = {}
+    for container in pairs(touched) do
+        if container.role ~= "none" then sortTargets[#sortTargets + 1] = container.entry.inventory end
+    end
+    return steps, sortTargets
+end
+
+local function chain(factories, doneMessage)
+    local index, current = 1, nil
+    return function()
+        if not current then
+            local factory = factories[index]
+            if not factory then return "done", doneMessage end
+            current = factory()
+        end
+        local status, detail = current()
+        if status == "running" then return "running" end
+        if status == "failed" then return "failed", detail end
+        current, index = nil, index + 1
+        return "running"
+    end
+end
+
+local ui = { windows = {}, panels = {}, column = nil, filter = 1, applied = false, frame = 0, flashes = {}, tidyArmed = nil }
+
+local function flash(text, message, restore, frames)
+    if not valid(text) then return end
+    UI.setText(text, message)
+    ui.flashes[text:GetAddress()] = { text = text, restore = restore, frames = frames or 120 }
+end
+
+local function reporter(text, restore)
+    return function(message)
+        if message == "WORKING" then
+            UI.setText(text, "WORKING")
+            ui.flashes[text:GetAddress()] = nil
+        else
+            flash(text, message, restore, 120)
+            if Overview.isOpen() then Overview.refresh(settings.base_radius, ui.filter) end
+        end
+    end
+end
+
+local function setFilter(index)
+    ui.filter = (index - 1) % #CATEGORIES + 1
+    local label = CATEGORIES[ui.filter].label
+    for _, entry in pairs(ui.windows) do UI.setText(entry.filter.text, label) end
+    if ui.column then UI.setText(ui.column.filter.text, label) end
+    Overview.setFilterLabel(label)
+    if Overview.isOpen() then Overview.render(ui.filter) end
+    ui.applied = false
+end
+
+local function applyFilter()
+    local dim = settings.dim_opacity
+    for _, grid in ipairs(FindAllOf("BP_InventoryGrid_C") or {}) do
+        if isInstance(grid) and try(function() return grid:IsVisible() end) == true then
+            pcall(function()
+                grid.InvItemIcons:ForEach(function(_, wrapped)
+                    local icon = wrapped:get()
+                    if valid(icon) then
+                        local opacity = 1.0
+                        if ui.filter ~= 1 then
+                            local id = try(function() return icon.LastItem[Core.Key.id]:ToString() end)
+                            if id and id ~= "None" and Core.categoryOf(id) ~= ui.filter then opacity = dim end
+                        end
+                        if try(function() return icon:GetRenderOpacity() end) ~= opacity then pcall(function() icon:SetRenderOpacity(opacity) end) end
+                    end
+                end)
+            end)
+        end
+    end
+    ui.applied = ui.filter == 1
+end
+
+local function startSort(target, text)
+    local player = Core.playerInventory()
+    if not valid(player) or not valid(target) then return end
+    if not Jobs.start(sortStepper(target, player), reporter(text, "SORT"), "sort") then flash(text, "BUSY", "SORT", 60) end
+end
+
+local function startDeposit(text)
+    local player = Core.playerInventory()
+    if not valid(player) then return end
+    if Jobs.busy() then flash(text, "BUSY", "DEPOSIT", 60) return end
+    Jobs.start(scanThen(function(base, snaps)
+        local steps, carried = depositPlan(base, snaps)
+        if carried == 0 then return nil, "NOTHING" end
+        if #steps == 0 then return nil, "NO ROOM" end
+        log("deposit " .. #steps .. " of " .. carried .. " carried items")
+        return Jobs.sequence(player, steps, {
+            onRefused = rememberRefusal,
+            doneMessage = function(stored)
+                if stored == carried then return "STORED " .. stored end
+                return "STORED " .. stored .. "/" .. carried
+            end,
+        })
+    end), reporter(text, "DEPOSIT"), "deposit")
+end
+
+local function startTake(record, place, amount)
+    local player = Core.playerInventory()
+    if not valid(player) or Jobs.busy() then return end
+    local steps, missing = takePlan(record, place, amount)
+    if #steps == 0 then log("take: no room in own bags"); return end
+    if missing > 0 then log(string.format("take: %d of %s will not fit", missing, record.id)) end
+    local dependent = false
+    for _, step in ipairs(steps) do if step.kind == "split" then dependent = true end end
+    local options = { doneMessage = "TAKEN" }
+    if not dependent then options.onRefused = rememberRefusal end
+    Jobs.start(Jobs.sequence(player, steps, options), function(message)
+        if message ~= "WORKING" and Overview.isOpen() then Overview.refresh(settings.base_radius, ui.filter) end
+    end, "take")
+end
+
+local function startTidy(text)
+    local player = Core.playerInventory()
+    if not valid(player) then return end
+    if Jobs.busy() then flash(text, "BUSY", "TIDY", 60) return end
+    if not ui.tidyArmed or ui.frame - ui.tidyArmed > 180 then
+        ui.tidyArmed = ui.frame
+        flash(text, "CONFIRM?", "TIDY", 180)
+        return
+    end
+    ui.tidyArmed = nil
+    Jobs.start(scanThen(function(base, snaps)
+        local steps, sortTargets = tidyPlan(base, snaps)
+        if not steps then return nil, sortTargets end
+        log(string.format("tidy: %d moves, %d containers to sort", #steps, #sortTargets))
+        local factories = {}
+        if #steps > 0 then factories[1] = function() return Jobs.sequence(player, steps, { onRefused = rememberRefusal }) end end
+        for _, inventory in ipairs(sortTargets) do
+            factories[#factories + 1] = function() return sortStepper(inventory, player) end
+        end
+        if #factories == 0 then return nil, "TIDY ALREADY" end
+        return chain(factories, "TIDIED")
+    end), reporter(text, "TIDY"), "tidy")
+end
+
+local function openPlace(place)
+    local player = Core.playerInventory()
+    local inventory = place.source.container.inventory
+    if valid(player) and valid(inventory) then player:ServerOpenContainerWindow(inventory, false) end
+end
+
+local function labelWidth(template, labels)
+    local size = try(function() return template.Font.Size end) or 20
+    local longest = 0
+    for _, label in ipairs(labels) do longest = math.max(longest, #label) end
+    return math.ceil(longest * size * 0.62)
+end
+
+local FILTER_LABELS, ROLE_LABELS = {}, {}
+for _, category in ipairs(CATEGORIES) do FILTER_LABELS[#FILTER_LABELS + 1] = category.label end
+for _, role in ipairs(ROLES) do ROLE_LABELS[#ROLE_LABELS + 1] = role.label end
+
+local function buildWindowToolbar(window)
+    local title = try(function() return window.InventoryName end)
+    local close = try(function() return window.Button_81 end)
+    local headerWidget = try(function() return window.OverlayWidget end)
+    local column = valid(headerWidget) and try(function() return headerWidget:GetParent() end)
+    local inventory = try(function() return window.InventoryComponent end)
+    if not valid(title) or not valid(close) or not valid(column) or not valid(inventory) then return nil end
+    local bar, row = UI.windowPlate(window)
+    if not bar then return nil end
+    local filter = UI.selector(window, close, title, labelWidth(title, FILTER_LABELS), CATEGORIES[ui.filter].label)
+    UI.addCentered(row, filter.root)
+    UI.addCentered(row, UI.spacer(window, false))
+    local owner = try(function() return inventory:GetOwner() end)
+    local key = valid(owner) and Core.containerKey(owner) or nil
+    local roleLabel = UI.text(window, title, "ROLE", 0.5)
+    UI.addCentered(row, roleLabel)
+    local role = UI.selector(window, close, title, labelWidth(title, ROLE_LABELS), ROLES[roleIndex(Core.roleOf(key))].label)
+    UI.addCentered(row, role.root)
+    UI.addFill(row, UI.spacer(window, true))
+    local sort = UI.textButton(window, close, title, "SORT")
+    UI.addCentered(row, sort.root)
+    local slot = UI.insertAt(column, 1, bar)
+    if not valid(slot) then return nil end
+    UI.copySlot(slot, headerWidget)
+    return { window = window, bar = bar, inventory = inventory, key = key, filter = filter, role = role, sort = sort, down = {} }
+end
+
+local function buildPanelSort(panel)
+    local weight = try(function() return panel.WeightText end)
+    local style = try(function() return panel.HideViewButton end)
+    local row = valid(weight) and try(function() return weight:GetParent() end)
+    if not valid(row) or not valid(style) then return nil end
+    local sort = UI.textButton(panel, style, weight, "SORT")
+    local index = try(function() return row:GetChildIndex(weight) end) or 2
+    local slot = UI.insertAt(row, index, sort.root)
+    if not valid(slot) then return nil end
+    pcall(function() slot:SetPadding({ Left = 0, Top = 0, Right = 14, Bottom = 0 }) end)
+    pcall(function() slot:SetVerticalAlignment(2) end)
+    return { panel = panel, sort = sort, down = {} }
+end
+
+local function buildColumnToolbar(hud)
+    local list = try(function() return hud.BP_CharacterInvList end)
+    local panel
+    for _, candidate in ipairs(FindAllOf("BP_InventoryPanel_C") or {}) do
+        if isInstance(candidate) and try(function() return candidate:IsVisible() end) == true then panel = candidate break end
+    end
+    if not valid(list) or not valid(panel) then return nil end
+    local tree = try(function() return list.WidgetTree end)
+    local titleBlock
+    local pending = { valid(tree) and try(function() return tree.RootWidget end) or nil }
+    while #pending > 0 do
+        local widget = table.remove(pending)
+        if valid(widget) then
+            if try(function() return widget:GetFName():ToString() end) == "TextBlock_187" then titleBlock = widget break end
+            local count = try(function() return widget:GetChildrenCount() end) or 0
+            for index = 0, count - 1 do pending[#pending + 1] = try(function() return widget:GetChildAt(index) end) end
+        end
+    end
+    local column = valid(titleBlock) and try(function() return titleBlock:GetParent() end)
+    local text, style = try(function() return panel.WeightText end), try(function() return panel.HideViewButton end)
+    if not valid(column) or not valid(text) or not valid(style) then return nil end
+    local bar, row, plateMap = UI.panelPlate(list, panel)
+    if not bar then return nil end
+    local filter = UI.selector(list, style, text, labelWidth(text, FILTER_LABELS), CATEGORIES[ui.filter].label)
+    UI.addCentered(row, filter.root)
+    UI.addFill(row, UI.spacer(list, true))
+    local deposit = UI.textButton(list, style, text, "DEPOSIT")
+    UI.addCentered(row, deposit.root)
+    UI.addCentered(row, UI.spacer(list, false))
+    local storage = UI.textButton(list, style, text, "STORAGE")
+    UI.addCentered(row, storage.root)
+    local index = (try(function() return column:GetChildIndex(titleBlock) end) or 1) + 1
+    local slot = UI.insertAt(column, index, bar)
+    if not valid(slot) then return nil end
+    local scrollArea = try(function() return column:GetChildAt(index + 1) end)
+    if valid(scrollArea) then UI.copySlot(slot, scrollArea) end
+    local panelPadding = UI.structValue and UI.structValue(try(function() return panel.Slot end), "Padding", "margin")
+    if panelPadding then pcall(function() slot:SetPadding(panelPadding) end) end
+    pcall(function() slot:SetSize({ SizeRule = 0, Value = 1.0 }) end)
+    return { hud = hud, list = list, bar = plateMap.EquipmentTitleBorder or bar, filter = filter, deposit = deposit, storage = storage, down = {} }
+end
+
+local function playerHud()
+    local player = Core.playerInventory()
+    local hud = valid(player) and try(function() return player.PlayerHUD end)
+    if valid(hud) then return hud end
+end
+
+local function markTitle(entry)
+    local title = try(function() return entry.window.InventoryName end)
+    local inventory = try(function() return entry.window.InventoryComponent end)
+    if not valid(title) or not valid(inventory) then return end
+    if inventory:GetAddress() ~= entry.inventory:GetAddress() then
+        local owner = try(function() return inventory:GetOwner() end)
+        entry.inventory, entry.key = inventory, valid(owner) and Core.containerKey(owner) or nil
+        UI.setText(entry.role.text, ROLES[roleIndex(Core.roleOf(entry.key))].label)
+    end
+    local _, items = Core.capture(inventory)
+    local label = Core.markedName(Core.containerName(inventory), entry.key, items)
+    if try(function() return title:GetText():ToString() end) ~= label then UI.setText(title, label) end
+end
+
+local function sync()
+    local alive = {}
+    for _, window in ipairs(FindAllOf("BP_ContainerWindow_C") or {}) do
+        if isInstance(window) and try(function() return window:IsVisible() end) == true then
+            local address = window:GetAddress()
+            alive[address] = true
+            if not ui.windows[address] then
+                local entry = buildWindowToolbar(window)
+                if entry then ui.windows[address] = entry; ui.applied = false end
+            end
+            if ui.windows[address] then markTitle(ui.windows[address]) end
+        end
+    end
+    for address, entry in pairs(ui.windows) do
+        if not alive[address] or not valid(entry.window) then ui.windows[address] = nil end
+    end
+    local panelsAlive = {}
+    local owned = Core.ownInventories()
+    ui.owned = owned
+    Locks.hook()
+    Locks.refresh(owned)
+    for _, own in ipairs(owned) do
+        local address = own.panel:GetAddress()
+        panelsAlive[address] = true
+        if not ui.panels[address] then
+            local entry = buildPanelSort(own.panel)
+            if entry then entry.inventory = own.inventory; ui.panels[address] = entry end
+        else
+            ui.panels[address].inventory = own.inventory
+        end
+    end
+    for address, entry in pairs(ui.panels) do
+        if not panelsAlive[address] or not valid(entry.panel) then ui.panels[address] = nil end
+    end
+    local hud = playerHud()
+    if hud and (not ui.column or not valid(ui.column.list) or ui.column.hud:GetAddress() ~= hud:GetAddress()) then
+        ui.column = buildColumnToolbar(hud)
+    end
+    if hud and not Overview.isBuiltFor(hud) and ui.column then
+        Overview.build(hud, CATEGORIES[ui.filter].label, labelWidth(ui.column.filter.text, FILTER_LABELS))
+    end
+end
+
+local function toggleOverview()
+    if Overview.isOpen() then Overview.hide() else Overview.show(settings.base_radius, ui.filter) end
+end
+
+local function attended(entry, bar)
+    local over = valid(bar) and try(function() return bar:IsHovered() end) == true
+    local active = over or entry.wasOver
+    entry.wasOver = over
+    return active
+end
+
+local function askTake(record, place)
+    local total = place.amount
+    local hud = playerHud()
+    if total <= 1 or not hud then return startTake(record, place, total) end
+    local opened = Modal.open(hud, {
+        title = "Take",
+        text = record.name .. "\n" .. place.source.label,
+        range = { min = 1, max = total, value = total },
+        presets = {
+            { label = "ONE", value = 1 },
+            { label = "HALF", value = math.max(1, total // 2) },
+            { label = "ALL", value = total },
+        },
+        format = function(value) return string.format("%d / %d", value, total) end,
+        confirm = "Take", cancel = "Cancel",
+        onConfirm = function(value) startTake(record, place, value) end,
+    })
+    if not opened then startTake(record, place, total) end
+end
+
+local function pollControls()
+    if Modal.isOpen() then return end
+    for _, entry in pairs(ui.windows) do
+        if valid(entry.window) and attended(entry, entry.bar) then
+            if UI.pressed(entry.down, "fb", entry.filter.back.button) then setFilter(ui.filter - 1) end
+            if UI.pressed(entry.down, "fn", entry.filter.next.button) then setFilter(ui.filter + 1) end
+            local current = roleIndex(Core.roleOf(entry.key))
+            local changed
+            if UI.pressed(entry.down, "rb", entry.role.back.button) then changed = (current - 2) % #ROLES + 1 end
+            if UI.pressed(entry.down, "rn", entry.role.next.button) then changed = current % #ROLES + 1 end
+            if changed then
+                Core.setRole(entry.key, ROLES[changed].key)
+                UI.setText(entry.role.text, ROLES[changed].label)
+                markTitle(entry)
+            end
+            if UI.pressed(entry.down, "sort", entry.sort.button) then startSort(entry.inventory, entry.sort.text) end
+            UI.hoverText(entry.sort.button, entry.sort.text)
+            UI.hoverArrow(entry.filter.back) UI.hoverArrow(entry.filter.next)
+            UI.hoverArrow(entry.role.back) UI.hoverArrow(entry.role.next)
+        end
+    end
+    for _, entry in pairs(ui.panels) do
+        if valid(entry.panel) and attended(entry, entry.sort.button) then
+            if UI.pressed(entry.down, "sort", entry.sort.button) then startSort(entry.inventory, entry.sort.text) end
+            UI.hoverText(entry.sort.button, entry.sort.text)
+        end
+    end
+    local column = ui.column
+    if column and valid(column.list) and attended(column, column.bar) then
+        if UI.pressed(column.down, "fb", column.filter.back.button) then setFilter(ui.filter - 1) end
+        if UI.pressed(column.down, "fn", column.filter.next.button) then setFilter(ui.filter + 1) end
+        if UI.pressed(column.down, "deposit", column.deposit.button) then startDeposit(column.deposit.text) end
+        if UI.pressed(column.down, "storage", column.storage.button) then toggleOverview() end
+        UI.hoverText(column.deposit.button, column.deposit.text)
+        UI.hoverText(column.storage.button, column.storage.text)
+        UI.hoverArrow(column.filter.back) UI.hoverArrow(column.filter.next)
+    end
+    Overview.poll({
+        filter = function(direction) setFilter(ui.filter + direction) end,
+        rerender = function() Overview.render(ui.filter) end,
+        open = openPlace,
+        take = askTake,
+        tidy = startTidy,
+    })
+end
+
+local function tickFlashes()
+    for address, entry in pairs(ui.flashes) do
+        entry.frames = entry.frames - 1
+        if entry.frames <= 0 then
+            UI.setText(entry.text, entry.restore)
+            ui.flashes[address] = nil
+        end
+    end
+end
+
+local profile = { marks = {}, last = 0 }
+local function mark(label)
+    profile.marks[#profile.marks + 1] = { label, os.clock() }
+end
+
+local function reportSlow(start)
+    local total = (os.clock() - start) * 1000
+    if total >= 4 and os.clock() - profile.last > 1 then
+        profile.last = os.clock()
+        local parts, previous = {}, start
+        for _, entry in ipairs(profile.marks) do
+            parts[#parts + 1] = string.format("%s=%.1f", entry[1], (entry[2] - previous) * 1000)
+            previous = entry[2]
+        end
+        log(string.format("slow frame %.1fms: %s", total, table.concat(parts, " ")))
+    end
+    profile.marks = {}
+end
+
+local function tick()
+    local start = os.clock()
+    Jobs.tick()
+    mark("jobs")
+    tickFlashes()
+    local player = Core.playerInventory()
+    local open = valid(player) and try(function() return player.InventoryOpen end) == true
+    ui.markerFrame = (ui.markerFrame or 0) + 1
+    if ui.markerFrame % 5 == 0 or open ~= ui.wasOpen then Markers.step(settings, open) mark("markers") end
+    ui.wasOpen = open
+    if not open then
+        if ui.filter ~= 1 then setFilter(1) end
+        if Overview.isOpen() then Overview.hide() end
+        if Modal.isOpen() then Modal.close() end
+        mark("closed")
+        reportSlow(start)
+        return
+    end
+    ui.frame = ui.frame + 1
+    if ui.frame % 15 == 1 then sync() mark("sync") end
+    if Locks.process() and ui.owned then Locks.refresh(ui.owned) end
+    pollControls()
+    mark("poll")
+    if not ui.applied or (ui.filter ~= 1 and ui.frame % 10 == 0) then applyFilter() mark("filter") end
+    reportSlow(start)
+end
+
+local COMMAND_FILE = Core.dataPath("command.txt")
+local function pollCommand()
+    local file = io.open(COMMAND_FILE, "r")
+    if not file then return end
+    local command = (file:read("a") or ""):gsub("%s+$", "")
+    file:close()
+    os.remove(COMMAND_FILE)
+    local verb, argument = command:match("^(%S+)%s*(.*)$")
+    if verb == "sort" then
+        for _, entry in pairs(ui.windows) do startSort(entry.inventory, entry.sort.text) return end
+        log("command sort: no container window")
+    elseif verb == "filter" then
+        setFilter(tonumber(argument) or 1)
+    elseif verb == "deposit" then
+        if ui.column then startDeposit(ui.column.deposit.text) end
+    elseif verb == "storage" then
+        toggleOverview()
+    elseif verb == "tidy" then
+        local text = Overview.tidyText()
+        if text then startTidy(text); ui.frame = ui.frame + 1; startTidy(text) end
+    elseif verb == "role" then
+        for _, entry in pairs(ui.windows) do
+            Core.setRole(entry.key, argument)
+            UI.setText(entry.role.text, ROLES[roleIndex(argument)].label)
+            markTitle(entry)
+        end
+    elseif verb == "expand" then
+        Overview.expand(argument)
+        Overview.render(ui.filter)
+    elseif verb == "take" or verb == "open" or verb == "ask" then
+        local id, index, amount = argument:match("^(%S+)%s*(%d*)%s*(%d*)$")
+        local record, place = Overview.findPlace(id or "", tonumber(index) or 1)
+        if not place then
+        elseif verb == "take" then startTake(record, place, tonumber(amount))
+        elseif verb == "ask" then askTake(record, place)
+        else openPlace(place) end
+    elseif verb == "search" then
+        Overview.setQuery(argument)
+    elseif verb == "cancel" then
+        Modal.close()
+    elseif verb == "lock" then
+        local bag, root = argument:match("^(.-)%s+(%d+)$")
+        for _, own in ipairs(Core.ownInventories()) do
+            if Core.containerName(own.inventory) == bag then
+                for _, item in ipairs(select(2, Core.capture(own.inventory)) or {}) do
+                    if item.root == tonumber(root) then
+                        Core.setLocked(own.inventory, item.cells, not Core.itemLocked(Core.lockedCells(own.inventory), item))
+                    end
+                end
+            end
+        end
+        if ui.owned then Locks.refresh(ui.owned) end
+    end
+    log("command " .. command)
+end
+
+LoopInGameThreadWithDelay(500, function() pcall(pollCommand) end)
+LoopInGameThreadAfterFrames(1, function()
+    local ok, problem = pcall(tick)
+    if not ok and not ui.reported then
+        ui.reported = true
+        log("tick failed: " .. tostring(problem))
+    end
+end)
+log("START radius=" .. settings.base_radius)

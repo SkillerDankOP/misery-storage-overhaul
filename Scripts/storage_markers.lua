@@ -1,0 +1,230 @@
+local Core = require("storage_core")
+
+local Markers = {}
+local valid, try = Core.valid, Core.try
+
+local ENTRY_CLASS = "/Game/SurvivalGameKitV2/Blueprints/Widgets/BP_InteractContextMenuEntry.BP_InteractContextMenuEntry_C"
+local VISIBLE, HIDDEN = 4, 2
+local CREATES_PER_UPDATE = 1
+local ENTRIES_PER_STEP = 4
+local SCAN_PER_STEP = 60
+local RESCAN_SECONDS = 30
+local REFRESH_SECONDS = 5
+
+local state = { active = {}, scan = nil, list = {}, scannedAt = -100 }
+local libraries = {}
+
+local function library(name)
+    local found = libraries[name]
+    if valid(found) then return found end
+    found = StaticFindObject(name)
+    libraries[name] = found
+    return found
+end
+
+local function lookTarget()
+    for _, plate in ipairs(FindAllOf("BP_ItemName_C") or {}) do
+        if Core.isInstance(plate) and try(function() return plate:IsVisible() end) == true then
+            local actor = try(function() return plate.LastActor end)
+            if valid(actor) then return actor:GetAddress() end
+        end
+    end
+end
+
+local function center(owner)
+    local origin, extent = {}, {}
+    pcall(function() owner:GetActorBounds(false, origin, extent, false) end)
+    if type(origin.Z) == "number" then return { X = origin.X, Y = origin.Y, Z = origin.Z } end
+    return try(function() return owner:K2_GetActorLocation() end)
+end
+
+local function dominant(items, category)
+    local counts, best, bestCount = {}, nil, 0
+    for _, item in ipairs(items or {}) do
+        if not category or Core.categoryOf(item.id) == category then
+            counts[item.id] = (counts[item.id] or 0) + (item.w or 1) * (item.h or 1)
+            if counts[item.id] > bestCount then best, bestCount = item.id, counts[item.id] end
+        end
+    end
+    return best
+end
+
+local function decorate(widget, iconId)
+    local border = try(function() return widget.Unselected end)
+    local text = try(function() return widget.TextBlock_86 end)
+    if not valid(border) or not valid(text) then return end
+    pcall(function() widget.Selected:SetVisibility(1) end)
+    local outer = widget
+    local row = StaticConstructObject(StaticFindObject("/Script/UMG.HorizontalBox"), outer, 0, 0, 0, nil, false, false, nil)
+    local image = StaticConstructObject(StaticFindObject("/Script/UMG.Image"), outer, 0, 0, 0, nil, false, false, nil)
+    if not valid(row) or not valid(image) then return end
+    border:SetContent(row)
+    local imageSlot = row:AddChildToHorizontalBox(image)
+    local textSlot = row:AddChildToHorizontalBox(text)
+    pcall(function() imageSlot:SetVerticalAlignment(2) end)
+    pcall(function() textSlot:SetVerticalAlignment(2) end)
+    local size = try(function() return text.Font.Size end) or 16
+    pcall(function() image:SetDesiredSizeOverride({ X = size * 1.4, Y = size * 1.4 }) end)
+    pcall(function() imageSlot:SetPadding({ Left = 0, Top = 0, Right = size * 0.4, Bottom = 0 }) end)
+    return image
+end
+
+local function create(entry)
+    local player = Core.playerInventory()
+    local pawn = player and try(function() return player.SGKCharacter end)
+    local controller = valid(pawn) and try(function() return pawn.Controller end)
+    local lib = library("/Script/UMG.Default__WidgetBlueprintLibrary")
+    local class = library(ENTRY_CLASS)
+    if not valid(controller) or not valid(lib) or not valid(class) then return nil end
+    local widget = try(function() return lib:Create(pawn, class, controller) end)
+    if not valid(widget) then return nil end
+    local identity = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+    local component = try(function() return entry.owner:AddComponentByClass(library("/Script/UMG.WidgetComponent"), false, identity, false) end)
+    if not valid(component) then return nil end
+    pcall(function() component:SetCollisionEnabled(0) end)
+    pcall(function() component:SetGenerateOverlapEvents(false) end)
+    pcall(function()
+        component:SetWidgetSpace(1)
+        component:SetDrawAtDesiredSize(true)
+        component:SetWidget(widget)
+    end)
+    local spot = center(entry.owner)
+    if spot then pcall(function() component:K2_SetWorldLocation(spot, false, {}, false) end) end
+    return { component = component, widget = widget, owner = entry.owner, image = decorate(widget), label = nil, icon = nil }
+end
+
+local function destroy(marker)
+    if valid(marker.component) then pcall(function() marker.component:K2_DestroyComponent(marker.component) end) end
+end
+
+local function apply(marker, label, iconId)
+    if marker.label ~= label then
+        marker.label = label
+        for _, name in ipairs({ "TextBlock_86", "TextBlock" }) do
+            local block = try(function() return marker.widget[name] end)
+            if valid(block) then pcall(function() block:SetText(FText(label)) end) end
+        end
+    end
+    if marker.icon ~= iconId and valid(marker.image) then
+        marker.icon = iconId
+        local texture = iconId and Core.icon(iconId)
+        if texture then
+            pcall(function() marker.image:SetBrushFromTexture(texture, false) end)
+            pcall(function() marker.image:SetVisibility(VISIBLE) end)
+        else
+            pcall(function() marker.image:SetVisibility(1) end)
+        end
+    end
+end
+
+function Markers.clear()
+    for key, marker in pairs(state.active) do
+        destroy(marker)
+        state.active[key] = nil
+    end
+end
+
+local function labelFor(entry, mode, items)
+    local role = Core.roleOf(entry.key)
+    for index, category in ipairs(Core.CATEGORIES) do
+        if index > 1 and category.key == role then return category.label, index, true end
+    end
+    if mode ~= "all" then return nil end
+    local guess = Core.classify(items)
+    if guess then return Core.CATEGORIES[guess].label, guess, false end
+end
+
+local function showAll(visible)
+    if state.shown == visible then return end
+    state.shown = visible
+    for _, marker in pairs(state.active) do
+        if valid(marker.component) then pcall(function() marker.component:SetVisibility(visible, true) end) end
+    end
+end
+
+function Markers.step(settings, menuOpen)
+    if settings.markers == "off" then
+        if next(state.active) then Markers.clear() end
+        return
+    end
+    if menuOpen then showAll(false) state.looked = false return end
+    state.shown = nil
+    if not state.scan and os.clock() - state.scannedAt > RESCAN_SECONDS then
+        local cached = Core.cachedContainers(settings.base_radius)
+        if cached then
+            state.list, state.scannedAt = cached, os.clock()
+        else
+            state.scan = Core.scanner(settings.base_radius)
+        end
+    end
+    if state.scan then
+        if not state.scan.here or state.scan.step(SCAN_PER_STEP) then
+            state.list = state.scan.list or {}
+            if state.scan.here then Core.remember(state.list, settings.base_radius) end
+            state.scan, state.scannedAt = nil, os.clock()
+        end
+        return
+    end
+    local player = Core.playerInventory()
+    local pawn = player and try(function() return player.SGKCharacter end)
+    local here = valid(pawn) and try(function() return pawn:K2_GetActorLocation() end)
+    if not here then return end
+    local looked, created = lookTarget(), 0
+    local reach = settings.marker_distance * 100
+    state.cursor, state.seen = state.cursor or 1, state.seen or {}
+    local seen = state.seen
+    local last = math.min(#state.list, state.cursor + ENTRIES_PER_STEP - 1)
+    for position = state.cursor, last do
+        local entry = state.list[position]
+        if valid(entry.owner) and valid(entry.inventory) then
+            entry.spot = entry.spot or try(function() return entry.owner:K2_GetActorLocation() end)
+            local spot = entry.spot
+            local near = spot and (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach
+            if near then
+                local address = entry.owner:GetAddress()
+                local info = entry.marker
+                if not info or os.clock() - info.at > REFRESH_SECONDS or info.mode ~= settings.markers then
+                    local _, items = Core.capture(entry.inventory)
+                    local label, category, assigned = labelFor(entry, settings.markers, items)
+                    info = { at = os.clock(), mode = settings.markers, label = label, assigned = assigned, icon = label and dominant(items, category) }
+                    entry.marker = info
+                end
+                local label, assigned = info.label, info.assigned
+                if label then
+                    seen[address] = true
+                    local marker = state.active[address]
+                    if not marker and created < CREATES_PER_UPDATE then
+                        marker = create(entry)
+                        created = created + 1
+                        state.active[address] = marker
+                    end
+                    if marker then
+                        apply(marker, label, info.icon)
+                        if marker.assigned ~= assigned then
+                            marker.assigned = assigned
+                            pcall(function() marker.widget:SetRenderOpacity(assigned and 1.0 or 0.7) end)
+                        end
+                        pcall(function() marker.component:SetVisibility(address ~= looked, true) end)
+                    end
+                end
+            end
+        end
+    end
+    if state.looked ~= looked then
+        state.looked = looked
+        for address, marker in pairs(state.active) do
+            if valid(marker.component) then pcall(function() marker.component:SetVisibility(address ~= looked, true) end) end
+        end
+    end
+    state.cursor = last + 1
+    if state.cursor <= #state.list then return end
+    for address, marker in pairs(state.active) do
+        if not seen[address] or not valid(marker.owner) or not valid(marker.component) then
+            destroy(marker)
+            state.active[address] = nil
+        end
+    end
+    state.cursor, state.seen = 1, {}
+end
+
+return Markers

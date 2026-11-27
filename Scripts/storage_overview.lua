@@ -1,0 +1,434 @@
+local Core = require("storage_core")
+local UI = require("storage_ui")
+
+local Overview = {}
+local valid, try = Core.valid, Core.try
+
+local SOURCES_PER_FRAME, ROWS_PER_FRAME = 12, 5
+
+local state = {
+    hud = nil, root = nil, list = nil, scroll = nil, summary = nil, filter = nil, tidy = nil, open = false,
+    expanded = nil, rows = {}, index = nil, edges = {}, worker = nil, light = nil, rowFont = 18,
+}
+
+local function lightTemplate()
+    if valid(state.light) then return state.light end
+    for _, block in ipairs(FindAllOf("TextBlock") or {}) do
+        if Core.isInstance(block) then
+            local material = try(function() return block.Font.FontMaterial:GetFName():ToString() end)
+            local font = try(function() return block.Font.FontObject:GetFName():ToString() end)
+            if material == "T_UI_Text_Mat" and font == "Oldtimer-GOPpg_Font" then
+                state.light = block
+                return block
+            end
+        end
+    end
+end
+
+local function bodyText(owner, label, scale, shade)
+    local block = UI.text(owner, lightTemplate() or state.t.plateText, label, 1.0)
+    if not valid(block) then return nil end
+    pcall(function()
+        local font = block.Font
+        font.Size = math.max(8, math.floor(state.rowFont * (scale or 1) + 0.5))
+        block:SetFont(font)
+    end)
+    local value = shade or 0.7
+    pcall(function() block:SetColorAndOpacity({ SpecifiedColor = { R = value, G = value, B = value, A = 1 }, ColorUseRule = 0 }) end)
+    return block
+end
+
+local function icon(owner, id)
+    local texture = Core.icon(id)
+    local image = UI.make(owner, "Image")
+    if not valid(image) then return nil end
+    local side = math.floor(state.rowFont * 1.5 + 0.5)
+    if valid(texture) then pcall(function() image:SetBrushFromTexture(texture, false) end) end
+    pcall(function() image:SetDesiredSizeOverride({ X = side, Y = side }) end)
+    if not valid(texture) then pcall(function() image:SetOpacity(0) end) end
+    return image
+end
+
+local SCAN_PER_FRAME = 250
+
+local function indexSource(index, source)
+    local grid, list = Core.capture(source.inventory)
+    if not grid then return end
+    if not source.nested then source.label = Core.markedName(source.container.name, source.container.key, list) end
+    for _, item in ipairs(list) do
+        local record = index.byId[item.id]
+        if not record then
+            record = { id = item.id, name = Core.displayName(item.id), category = Core.categoryOf(item.id), total = 0, places = {}, placeIndex = {} }
+            index.byId[item.id] = record
+            index.items[#index.items + 1] = record
+        end
+        record.total = record.total + item.amount
+        local key = source.inventory:GetAddress()
+        local place = record.placeIndex[key]
+        if not place then
+            place = { source = source, amount = 0, stacks = {} }
+            record.placeIndex[key] = place
+            record.places[#record.places + 1] = place
+        end
+        place.amount = place.amount + item.amount
+        place.stacks[#place.stacks + 1] = item
+    end
+end
+
+local function finishIndex(index)
+    table.sort(index.items, function(a, b)
+        if a.category ~= b.category then return a.category < b.category end
+        return a.name:lower() < b.name:lower()
+    end)
+    for _, record in ipairs(index.items) do
+        table.sort(record.places, function(a, b) return a.source.container.distance < b.source.container.distance end)
+    end
+end
+
+local function indexWorker(radius)
+    local work = { phase = "scan", scan = Core.scanner(radius), sources = {}, position = 1, index = { items = {}, byId = {} } }
+    return function()
+        if work.phase == "scan" then
+            if work.scan.step(SCAN_PER_FRAME) then
+                Core.remember(work.scan.list, radius)
+                work.index.containers = work.scan.list
+                local byInventory = {}
+                for _, entry in ipairs(work.scan.list) do
+                    byInventory[entry.inventory:GetAddress()] = entry
+                    work.sources[#work.sources + 1] = { inventory = entry.inventory, container = entry, label = entry.name }
+                end
+                for _, nested in ipairs(FindAllOf("BP_MasterItemInventory_C") or {}) do
+                    local parent = valid(nested) and try(function() return nested.ParentInventory end)
+                    local container = valid(parent) and byInventory[parent:GetAddress()]
+                    if container then
+                        work.sources[#work.sources + 1] = { inventory = nested, container = container, nested = true, label = container.name .. " / " .. Core.containerName(nested) }
+                    end
+                end
+                work.phase = "capture"
+            end
+            return false
+        end
+        local last = math.min(#work.sources, work.position + SOURCES_PER_FRAME - 1)
+        for position = work.position, last do indexSource(work.index, work.sources[position]) end
+        work.position = last + 1
+        if work.position > #work.sources then
+            finishIndex(work.index)
+            return true, work.index
+        end
+        return false
+    end
+end
+
+local function templates(hud)
+    local list = try(function() return hud.BP_CharacterInvList end)
+    local panel
+    for _, candidate in ipairs(FindAllOf("BP_InventoryPanel_C") or {}) do
+        if Core.isInstance(candidate) and try(function() return candidate:IsVisible() end) == true then panel = candidate break end
+    end
+    if not valid(list) or not valid(panel) then return nil end
+    local lock = try(function() return hud.BP_CodeLockPanel end)
+    return {
+        textBox = valid(lock) and try(function() return lock.TextBox end) or nil,
+        list = list, panel = panel, listRoot = UI.treeRoot(list),
+        plateText = try(function() return panel.WeightText end),
+        buttonStyle = try(function() return panel.HideViewButton end),
+        anchor = try(function() return hud.BP_ExtCharacterEquipment end),
+    }
+end
+
+local BACKGROUNDS = { "BackgroundImageNormal", "BackgroundImageHovered", "BackgroundImageFocused", "BackgroundImageReadOnly" }
+
+local function searchBox(hud, t)
+    local plate, row = UI.panelPlate(hud, t.panel)
+    local box = plate and UI.make(hud, "EditableTextBox")
+    if not valid(box) then return nil end
+    if valid(t.textBox) then UI.copyStyle(box, t.textBox) end
+    local font = UI.structValue(t.plateText, "Font", "font")
+    pcall(function()
+        local style = box.WidgetStyle
+        for _, key in ipairs(BACKGROUNDS) do style[key].DrawAs = 0 end
+        style.Padding = { Left = 0, Top = 0, Right = 0, Bottom = 0 }
+        if font then
+            pcall(function() style.TextStyle.Font = font end)
+            pcall(function() style.Font = font end)
+        end
+        box.WidgetStyle = style
+    end)
+    local color = UI.structValue(t.plateText, "ColorAndOpacity", "slateColor")
+    if color then pcall(function() box:SetForegroundColor(color.SpecifiedColor) end) end
+    pcall(function() box:SetHintText(FText("SEARCH")) end)
+    pcall(function() box:SetJustification(0) end)
+    local slot = UI.addFill(row, box)
+    local panelRoot = UI.treeRoot(t.panel)
+    local title = panelRoot and UI.find(panelRoot, "EquipmentTitleText")
+    local inset = title and UI.structValue(try(function() return title.Slot end), "Padding", "margin")
+    if inset then pcall(function() slot:SetPadding(inset) end) end
+    return { plate = plate, box = box }
+end
+
+function Overview.build(hud, filterLabel, filterWidth)
+    local t = templates(hud)
+    if not t or not valid(t.anchor) or not t.listRoot then return false end
+    local canvas = try(function() return t.anchor:GetParent() end)
+    if not valid(canvas) then return false end
+    state.hud, state.t = hud, t
+    state.rowFont = math.floor((try(function() return t.plateText.Font.Size end) or 20) * 0.9 + 0.5)
+
+    local root, map = UI.clone(t.listRoot, hud, {
+        leaf = { VerticalBox_114 = true },
+        skip = function(_, name) return name == "HorizontalBox_Hints" end,
+    })
+    local title, list = map.TextBlock_187, map.VerticalBox_114
+    if not valid(root) or not valid(title) or not valid(list) then return false end
+    pcall(function() title:SetText(FText("Storage")) end)
+
+    local bar, row = UI.panelPlate(hud, t.panel)
+    if bar then
+        state.filter = UI.selector(hud, t.buttonStyle, t.plateText, filterWidth, filterLabel)
+        UI.addCentered(row, state.filter.root)
+        UI.addFill(row, UI.spacer(hud, true))
+        state.summary = UI.text(hud, t.plateText, "")
+        UI.addCentered(row, state.summary)
+        UI.addCentered(row, UI.spacer(hud, false))
+        state.tidy = UI.textButton(hud, t.buttonStyle, t.plateText, "TIDY")
+        UI.addCentered(row, state.tidy.root)
+        local column = try(function() return title:GetParent() end)
+        local index = (try(function() return column:GetChildIndex(title) end) or 1) + 1
+        local slot = UI.insertAt(column, index, bar)
+        local scrollArea = try(function() return column:GetChildAt(index + 1) end)
+        if valid(scrollArea) then UI.copySlot(slot, scrollArea) end
+        local padding = UI.structValue(try(function() return t.panel.Slot end), "Padding", "margin")
+        if padding then pcall(function() slot:SetPadding(padding) end) end
+        pcall(function() slot:SetSize({ SizeRule = 0, Value = 1.0 }) end)
+        state.search = searchBox(hud, t)
+        if state.search then
+            local searchSlot = UI.insertAt(column, index + 1, state.search.plate)
+            UI.copySlot(searchSlot, bar)
+        end
+    end
+
+    local slot = canvas:AddChildToCanvas(root)
+    pcall(function() slot:SetZOrder(0) end)
+    state.slot, state.root, state.list = slot, root, list
+    state.scroll = map.ScrollBox_DeckControls or map.ScrollBox
+    root:SetVisibility(1)
+    return true
+end
+
+function Overview.isBuiltFor(hud)
+    return valid(state.root) and valid(state.hud) and valid(hud) and state.hud:GetAddress() == hud:GetAddress()
+end
+
+local function follow()
+    local anchor = state.t and state.t.anchor
+    if valid(anchor) and valid(state.slot) then UI.copySlot(state.slot, anchor) end
+end
+
+local function addLine(widget, padding)
+    local slot = state.list:AddChildToVerticalBox(widget)
+    if padding then pcall(function() slot:SetPadding(padding) end) end
+    return slot
+end
+
+local function actionButton(line, label)
+    local text = bodyText(state.hud, label, 0.9, 0.85)
+    pcall(function() text:SetRenderOpacity(0.7) end)
+    local root, button = UI.overlayButton(state.hud, state.t.buttonStyle, text)
+    local slot = UI.addCentered(line, root)
+    pcall(function() slot:SetPadding({ Left = state.rowFont * 0.8, Top = 0, Right = 0, Bottom = 0 }) end)
+    return { root = root, button = button, text = text }
+end
+
+local function renderWorker(filter)
+    local hud = state.hud
+    local inset = state.rowFont * 0.6
+    local shownCategory, built, count, position = nil, 0, {}, 1
+    local records = {}
+    local query = (state.query or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    for _, record in ipairs(state.index.items) do
+        if (filter == 1 or record.category == filter) and (query == "" or record.name:lower():find(query, 1, true)) then
+            count[record.category] = (count[record.category] or 0) + 1
+            records[#records + 1] = record
+        end
+    end
+    UI.clear(state.list)
+    state.rows = {}
+    UI.setText(state.summary, string.format("%d IN BASE", #(state.index.containers or {})))
+    return function()
+        local last = math.min(#records, position + ROWS_PER_FRAME - 1)
+        for index = position, last do
+            local record = records[index]
+            if record.category ~= shownCategory then
+                shownCategory = record.category
+                local header = UI.panelHeader(hud, state.t.panel, Core.CATEGORIES[record.category].label, tostring(count[record.category]))
+                if header then addLine(header, { Left = 0, Top = inset, Right = 0, Bottom = inset * 0.5 }) end
+            end
+            local row = UI.make(hud, "HorizontalBox")
+            local image = icon(hud, record.id)
+            if image then
+                local imageSlot = UI.addCentered(row, image)
+                pcall(function() imageSlot:SetPadding({ Left = 0, Top = 0, Right = inset, Bottom = 0 }) end)
+            end
+            local name = bodyText(hud, record.name, 1, 0.8)
+            pcall(function() name:SetTextOverflowPolicy(1) end)
+            local nameSlot = UI.addFill(row, name)
+            pcall(function() nameSlot:SetVerticalAlignment(2) end)
+            UI.addCentered(row, bodyText(hud, string.format("x%d  in %d", record.total, #record.places), 1, 0.6))
+            local rowRoot, button = UI.overlayButton(hud, state.t.buttonStyle, row)
+            addLine(rowRoot, { Left = inset, Top = inset * 0.25, Right = inset * 2, Bottom = 0 })
+            local entry = { record = record, button = button, down = {} }
+            state.rows[#state.rows + 1] = entry
+            if state.expanded == record.id then
+                entry.places = {}
+                for _, place in ipairs(record.places) do
+                    local line = UI.make(hud, "HorizontalBox")
+                    local label = bodyText(hud, string.format("%s  %dm  x%d", place.source.label, math.floor(place.source.container.distance + 0.5), place.amount), 0.85, 0.6)
+                    pcall(function() label:SetTextOverflowPolicy(1) end)
+                    local labelSlot = UI.addFill(line, label)
+                    pcall(function() labelSlot:SetVerticalAlignment(2) end)
+                    local open, take = actionButton(line, "OPEN"), actionButton(line, "TAKE")
+                    addLine(line, { Left = inset * 2 + state.rowFont * 1.5, Top = 0, Right = inset * 2, Bottom = inset * 0.25 })
+                    entry.places[#entry.places + 1] = { place = place, open = open, take = take, down = {} }
+                end
+            end
+            built = built + 1
+        end
+        position = last + 1
+        if position > #records then
+            if built == 0 then
+                local empty = query ~= "" and "Nothing matches" or "Nothing stored here"
+                addLine(bodyText(hud, empty, 1, 0.6), { Left = inset, Top = inset, Right = 0, Bottom = 0 })
+            end
+            return true
+        end
+        return false
+    end
+end
+
+function Overview.render(filter)
+    if not valid(state.list) or not state.index then return end
+    state.worker = renderWorker(filter)
+end
+
+function Overview.refresh(radius, filter)
+    UI.setText(state.summary, "SCANNING")
+    local began = os.clock()
+    local indexing = indexWorker(radius)
+    state.worker = function()
+        local done, index = indexing()
+        if not done then return false end
+        state.index = index
+        state.worker = renderWorker(filter)
+        print(string.format("[MiseryStorage] overview indexed in %.0fms (spread over frames)\n", (os.clock() - began) * 1000))
+        return false
+    end
+end
+
+function Overview.step()
+    local worker = state.worker
+    if not worker then return end
+    local ok, done = pcall(worker)
+    if not ok then
+        print("[MiseryStorage] overview error: " .. tostring(done) .. "\n")
+        state.worker = nil
+    elseif done and state.worker == worker then
+        state.worker = nil
+    end
+end
+
+function Overview.show(radius, filter)
+    if not valid(state.root) then return end
+    follow()
+    local anchor = state.t and state.t.anchor
+    if valid(anchor) and state.anchorVisibility == nil then
+        state.anchorVisibility = try(function() return anchor:GetVisibility() end)
+        pcall(function() anchor:SetVisibility(1) end)
+    end
+    state.root:SetVisibility(4)
+    state.open = true
+    Overview.refresh(radius, filter)
+end
+
+function Overview.hide()
+    if valid(state.root) then state.root:SetVisibility(1) end
+    local anchor = state.t and state.t.anchor
+    if valid(anchor) and state.anchorVisibility ~= nil then
+        local previous = state.anchorVisibility
+        pcall(function() anchor:SetVisibility(previous) end)
+    end
+    state.anchorVisibility, state.worker, state.open = nil, nil, false
+end
+
+function Overview.isOpen() return state.open and valid(state.root) end
+
+function Overview.expand(id) state.expanded = id end
+
+function Overview.tidyText() return state.tidy and state.tidy.text end
+
+function Overview.findPlace(id, index)
+    if not state.index then return nil end
+    for _, record in ipairs(state.index.items) do
+        if record.id == id then return record, record.places[index or 1] end
+    end
+end
+
+function Overview.setQuery(text)
+    state.query = text or ""
+    if state.search and valid(state.search.box) then pcall(function() state.search.box:SetText(FText(state.query)) end) end
+    if Overview.isOpen() then state.queryChanged = true end
+end
+
+local function pollQuery(actions)
+    local box = state.search and state.search.box
+    if valid(box) then
+        local text = try(function() return box:GetText():ToString() end)
+        if text and text ~= (state.query or "") then
+            state.query = text
+            state.queryChanged = true
+        end
+    end
+    if state.queryChanged then
+        state.queryChanged = false
+        actions.rerender()
+    end
+end
+
+function Overview.setFilterLabel(label)
+    if state.filter then UI.setText(state.filter.text, label) end
+end
+
+function Overview.poll(actions)
+    if not Overview.isOpen() then return end
+    Overview.step()
+    if state.filter then
+        if UI.pressed(state.edges, "filterBack", state.filter.back.button) then actions.filter(-1) end
+        if UI.pressed(state.edges, "filterNext", state.filter.next.button) then actions.filter(1) end
+        UI.hoverArrow(state.filter.back)
+        UI.hoverArrow(state.filter.next)
+    end
+    if state.tidy then
+        if UI.pressed(state.edges, "tidy", state.tidy.button) then actions.tidy(state.tidy.text) end
+        UI.hoverText(state.tidy.button, state.tidy.text)
+    end
+    if state.index then pollQuery(actions) end
+    if state.worker then return end
+    local hovered = try(function() return state.root:IsHovered() end) ~= false
+    if not hovered and not state.edges.listDown then return end
+    state.edges.listDown = false
+    for _, entry in ipairs(state.rows) do
+        if UI.pressed(entry.down, "row", entry.button) then
+            state.expanded = state.expanded ~= entry.record.id and entry.record.id or nil
+            actions.rerender()
+            return
+        end
+        if entry.down.row then state.edges.listDown = true end
+        for _, line in ipairs(entry.places or {}) do
+            if UI.pressed(line.down, "open", line.open.button) then actions.open(line.place) end
+            if UI.pressed(line.down, "take", line.take.button) then actions.take(entry.record, line.place) end
+            UI.hoverText(line.open.button, line.open.text, 0.7)
+            UI.hoverText(line.take.button, line.take.text, 0.7)
+        end
+    end
+end
+
+return Overview
