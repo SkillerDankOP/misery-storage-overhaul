@@ -6,9 +6,9 @@ local valid, try = Core.valid, Core.try
 local ENTRY_CLASS = "/Game/SurvivalGameKitV2/Blueprints/Widgets/BP_InteractContextMenuEntry.BP_InteractContextMenuEntry_C"
 local VISIBLE, HIDDEN = 4, 2
 local CREATES_PER_UPDATE = 1
-local ENTRIES_PER_STEP = 4
+local ENTRIES_PER_STEP, REFRESHES_PER_STEP = 8, 2
 local SCAN_PER_STEP = 60
-local RESCAN_SECONDS = 30
+local RESCAN_SECONDS, RETRY_SECONDS, WORLD_CHECK_SECONDS = 30, 2, 1
 local REFRESH_SECONDS = 5
 
 local state = { active = {}, scan = nil, list = {}, scannedAt = -100 }
@@ -117,6 +117,8 @@ local function apply(marker, label, iconId)
     end
 end
 
+Markers.create, Markers.apply, Markers.destroy = create, apply, destroy
+
 function Markers.clear()
     local count = 0
     for key, marker in pairs(state.active) do
@@ -137,12 +139,20 @@ local function labelFor(entry, mode, items)
     if guess then return Core.CATEGORIES[guess].label, guess, false end
 end
 
+local function setShown(marker, visible)
+    if marker.shown == visible or not valid(marker.component) then return end
+    marker.shown = visible
+    pcall(function() marker.component:SetVisibility(visible, true) end)
+end
+
+local function display(marker, address, looked)
+    setShown(marker, marker.seeable ~= false and address ~= looked)
+end
+
 local function showAll(visible)
     if state.shown == visible then return end
     state.shown = visible
-    for _, marker in pairs(state.active) do
-        if valid(marker.component) then pcall(function() marker.component:SetVisibility(visible, true) end) end
-    end
+    for _, marker in pairs(state.active) do setShown(marker, visible) end
 end
 
 function Markers.step(settings, menuOpen)
@@ -152,7 +162,16 @@ function Markers.step(settings, menuOpen)
     end
     if menuOpen then showAll(false) state.looked = false return end
     state.shown = nil
-    if not state.scan and os.clock() - state.scannedAt > RESCAN_SECONDS then
+    if os.clock() - (state.worldAt or -100) > WORLD_CHECK_SECONDS then
+        state.worldAt = os.clock()
+        local world = Core.loadedWorld()
+        if world ~= state.world then
+            state.world, state.scannedAt, state.scan = world, -100, nil
+            state.list = {}
+        end
+    end
+    local stale = #state.list == 0 or not valid(state.list[1].inventory)
+    if not state.scan and os.clock() - state.scannedAt > (stale and RETRY_SECONDS or RESCAN_SECONDS) then
         local cached = Core.cachedContainers(settings.base_radius)
         if cached then
             state.list, state.scannedAt = cached, os.clock()
@@ -172,8 +191,9 @@ function Markers.step(settings, menuOpen)
     local pawn = player and try(function() return player.SGKCharacter end)
     local here = valid(pawn) and try(function() return pawn:K2_GetActorLocation() end)
     if not here then return end
-    local looked, created = lookTarget(), 0
+    local looked, created, refreshed = lookTarget(), 0, 0
     local reach = settings.marker_distance * 100
+    local camera, viewer = Core.camera()
     state.cursor, state.seen = state.cursor or 1, state.seen or {}
     local seen = state.seen
     local last = math.min(#state.list, state.cursor + ENTRIES_PER_STEP - 1)
@@ -183,10 +203,17 @@ function Markers.step(settings, menuOpen)
             entry.spot = entry.spot or try(function() return entry.owner:K2_GetActorLocation() end)
             local spot = entry.spot
             local near = spot and (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach
+            local existing = state.active[entry.owner:GetAddress()]
+            if existing and not near then
+                existing.seeable = false
+                display(existing, entry.owner:GetAddress(), looked)
+            end
             if near then
                 local address = entry.owner:GetAddress()
                 local info = entry.marker
-                if not info or os.clock() - info.at > REFRESH_SECONDS or info.mode ~= settings.markers then
+                local due = not info or info.mode ~= settings.markers or (os.clock() - info.at > REFRESH_SECONDS and refreshed < REFRESHES_PER_STEP)
+                if due then
+                    refreshed = refreshed + 1
                     local _, items = Core.capture(entry.inventory)
                     local label, category, assigned = labelFor(entry, settings.markers, items)
                     info = { at = os.clock(), mode = settings.markers, label = label, assigned = assigned, icon = label and dominant(items, category) }
@@ -207,7 +234,8 @@ function Markers.step(settings, menuOpen)
                             marker.assigned = assigned
                             pcall(function() marker.widget:SetRenderOpacity(assigned and 1.0 or 0.7) end)
                         end
-                        pcall(function() marker.component:SetVisibility(address ~= looked, true) end)
+                        marker.seeable = Core.canSee(entry.owner, marker.component, camera, viewer)
+                        display(marker, address, looked)
                     end
                 end
             end
@@ -215,9 +243,7 @@ function Markers.step(settings, menuOpen)
     end
     if state.looked ~= looked then
         state.looked = looked
-        for address, marker in pairs(state.active) do
-            if valid(marker.component) then pcall(function() marker.component:SetVisibility(address ~= looked, true) end) end
-        end
+        for address, marker in pairs(state.active) do display(marker, address, looked) end
     end
     state.cursor = last + 1
     if state.cursor <= #state.list then return end

@@ -6,6 +6,8 @@ local Overview = require("storage_overview")
 local Modal = require("MiseryModal")
 local Markers = require("storage_markers")
 local Locks = require("storage_locks")
+local Crafting = require("storage_crafting")
+local Searched = require("storage_searched")
 local T = require("lang")
 
 collectgarbage("generational")
@@ -36,6 +38,7 @@ local settings = Hub.settings({
         choices = { { value = "all", label = "Roles and guesses" }, { value = "roles", label = "Roles only" }, { value = "off", label = "Off" } },
     },
     { key = "marker_distance", label = "Marker distance (m)", type = "number", min = 2, max = 30, step = 1, default = 8 },
+    { key = "searched", label = "Mark searched loot", type = "toggle", default = true },
 })
 
 local ROLES = { { key = "none", label = T("No role") } }
@@ -663,6 +666,63 @@ local function startTake(record, place, amount)
     end, "take")
 end
 
+local function stacksOf(inventory, id)
+    local _, items = Core.capture(inventory)
+    local stacks, amount = {}, 0
+    for _, item in ipairs(items or {}) do
+        if item.id == id then
+            stacks[#stacks + 1] = item
+            amount = amount + item.amount
+        end
+    end
+    return stacks, amount
+end
+
+local function startPull(request)
+    local player = Core.playerInventory()
+    if not valid(player) or Jobs.busy() then return end
+    Jobs.start(scanThen(function(base, snaps)
+        local crafts = math.huge
+        for _, cost in ipairs(request.costs) do
+            cost.carried = Crafting.carried(cost.id)
+            crafts = math.min(crafts, cost.carried // cost.amount)
+        end
+        local factories, wanted = {}, 0
+        for _, cost in ipairs(request.costs) do
+            local target = (crafts + 1) * cost.amount
+            if cost.carried < target then
+                wanted = wanted + 1
+                for _, entry in ipairs(base) do
+                    local _, items = snapshot(snaps, entry)
+                    local holds = false
+                    for _, item in ipairs(items or {}) do if item.id == cost.id then holds = true end end
+                    if holds then
+                        factories[#factories + 1] = function()
+                            local still = target - Crafting.carried(cost.id)
+                            if still <= 0 or not valid(entry.inventory) then return function() return "done" end end
+                            local stacks, amount = stacksOf(entry.inventory, cost.id)
+                            if amount == 0 then return function() return "done" end end
+                            local steps = takePlan({ id = cost.id }, { source = entry, stacks = stacks, amount = amount }, still)
+                            local dependent = false
+                            for _, step in ipairs(steps) do if step.kind == "split" then dependent = true end end
+                            return Jobs.sequence(player, steps, { onRefused = not dependent and rememberRefusal or nil })
+                        end
+                    end
+                end
+            end
+        end
+        if wanted == 0 then return nil, "NOTHING" end
+        if #factories == 0 then return nil, "NOT IN BASE" end
+        log(string.format("pull for %s: %d materials from %d stacks", request.name, wanted, #factories))
+        return chain(factories, "TAKEN")
+    end), function(message)
+        if message ~= "WORKING" then
+            log("pull " .. request.name .. ": " .. message)
+            Crafting.invalidate()
+        end
+    end, "pull")
+end
+
 local function tidyJob(player, steps, sortTargets)
     local factories = {}
     if #steps > 0 then factories[1] = function() return Jobs.sequence(player, steps, { onRefused = rememberRefusal }) end end
@@ -827,6 +887,7 @@ local function sync()
                 if entry then ui.windows[address] = entry; ui.applied = false end
             end
             if ui.windows[address] then markTitle(ui.windows[address]) end
+            Searched.noteOpened(try(function() return window.InventoryComponent end))
         end
     end
     for address, entry in pairs(ui.windows) do
@@ -836,6 +897,7 @@ local function sync()
     local owned = Core.ownInventories()
     ui.owned = owned
     Locks.hook()
+    Crafting.hook()
     Locks.refresh(owned)
     for _, own in ipairs(owned) do
         local address = own.panel:GetAddress()
@@ -974,6 +1036,10 @@ local function tick()
     local open = valid(player) and try(function() return player.InventoryOpen end) == true
     ui.markerFrame = (ui.markerFrame or 0) + 1
     if ui.markerFrame % 5 == 0 or open ~= ui.wasOpen then Markers.step(settings, open) mark("markers") end
+    if ui.markerFrame % 5 == 2 or open ~= ui.wasOpen then
+        Searched.step(settings, open)
+        mark("searched")
+    end
     ui.wasOpen = open
     if not open then
         if ui.filter ~= 1 then setFilter(1) end
@@ -986,6 +1052,9 @@ local function tick()
     ui.frame = ui.frame + 1
     if ui.frame % 15 == 1 then sync() mark("sync") end
     if Locks.process() and ui.owned then Locks.refresh(ui.owned) end
+    for _, request in ipairs(Crafting.takeRequests()) do startPull(request) end
+    Crafting.step(settings.base_radius)
+    mark("crafting")
     pollControls()
     mark("poll")
     if not ui.applied or (ui.filter ~= 1 and ui.frame % 10 == 0) then applyFilter() mark("filter") end
@@ -1043,6 +1112,11 @@ local function pollCommand()
         elseif verb == "take" then startTake(record, place, tonumber(amount))
         elseif verb == "ask" then askTake(record, place)
         else openPlace(place) end
+    elseif verb == "pull" then
+        local found, problem = Crafting.requestAt(tonumber(argument) or 1)
+        if not found then log("command pull: " .. problem) end
+    elseif verb == "annotate" then
+        if not Crafting.annotateAt(tonumber(argument) or 1) then log("command annotate: no listing") end
     elseif verb == "search" then
         Overview.setQuery(argument)
     elseif verb == "cancel" then
@@ -1079,6 +1153,7 @@ Hub.onUnload(function()
     for _, entry in pairs(ui.panels) do remove(entry.sort.root) end
     if ui.column then remove(ui.column.root) end
     Overview.destroy()
+    Searched.clear()
     log("removed " .. Markers.clear() .. " markers")
 end)
 log("START radius=" .. settings.base_radius)

@@ -330,6 +330,38 @@ local function saveSlot()
     return (slot and slot ~= "") and slot:gsub("[^%w_%-]", "_") or "default"
 end
 
+Core.saveSlot = saveSlot
+
+local NO_COLOR = { R = 0, G = 0, B = 0, A = 0 }
+
+function Core.camera()
+    local player = Core.playerInventory()
+    local pawn = player and try(function() return player.SGKCharacter end)
+    local manager = valid(pawn) and try(function() return pawn.Controller.PlayerCameraManager end)
+    return valid(manager) and try(function() return manager:GetCameraLocation() end), pawn
+end
+
+function Core.canSee(owner, component, camera, pawn)
+    local point = try(function() return component:K2_GetComponentLocation() end)
+    local kismet = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    if not point or not camera or not valid(kismet) then return true end
+    local hit = {}
+    local ok = pcall(function() kismet:LineTraceSingle(owner, camera, point, 0, false, { pawn }, 0, hit, true, NO_COLOR, NO_COLOR, 0) end)
+    if not ok or not hit.bBlockingHit then return true end
+    local blocker = try(function() return hit.Component:Get():GetOwner() end)
+    return valid(blocker) and blocker:GetAddress() == owner:GetAddress()
+end
+
+function Core.loadedWorld()
+    for _, system in ipairs(FindAllOf("BP_SaveSystem_C") or {}) do
+        if isInstance(system) then
+            local done = try(function() return system.FirstLoadDone end) == true
+            return system:GetAddress() .. (done and ":loaded" or ":loading")
+        end
+    end
+    return "none"
+end
+
 local function rolesPath() return Core.dataPath("roles-" .. roles.slot .. ".txt") end
 
 local function loadRoles()

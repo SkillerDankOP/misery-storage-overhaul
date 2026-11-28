@@ -64,5 +64,13 @@ return Hub.translate({
         ["HALF"] = "ПОЛОВИНА",
         ["ALL"] = "ВСЁ",
         ["Cancel"] = "Отмена",
+        ["%d carried, %d in base"] = "%d с собой, %d в базе",
+        ["%d carried"] = "%d с собой",
+        ["Middle-click: take materials for one more from base storage"] = "Средняя кнопка: взять со склада материалы ещё на один",
+        ["Not enough in base storage"] = "На складе не хватает",
+        ["NOT IN BASE"] = "НЕТ НА СКЛАДЕ",
+        ["Mark searched loot"] = "Отмечать обысканное",
+        ["Empty"] = "Пусто",
+        ["Searched: %d left"] = "Обыскано: осталось %d",
     },
 })
