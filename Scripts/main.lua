@@ -771,7 +771,7 @@ local function labelWidth(template, labels)
     return math.ceil(longest * size * 0.62)
 end
 
-local COLUMNS_FIELD, NARROW_COLUMNS = "ContainerColumns_14_F97E5A5744D6545EC3C5FD967C512BF1", 8
+local COLUMNS_FIELD, NARROW_COLUMNS, TITLE_SECONDS = "ContainerColumns_14_F97E5A5744D6545EC3C5FD967C512BF1", 8, 1
 local FILTER_LABELS, ROLE_LABELS = {}, {}
 for _, category in ipairs(CATEGORIES) do FILTER_LABELS[#FILTER_LABELS + 1] = category.label end
 for _, role in ipairs(ROLES) do ROLE_LABELS[#ROLE_LABELS + 1] = role.label end
@@ -812,7 +812,7 @@ local function buildWindowToolbar(window)
         local secondSlot = UI.insertAt(column, 2, second)
         if valid(secondSlot) then UI.copySlot(secondSlot, headerWidget) end
     end
-    return { window = window, bar = bar, inventory = inventory, key = key, filter = filter, role = role, rename = rename, sort = sort, down = {} }
+    return { window = window, bar = bar, second = second, inventory = inventory, key = key, filter = filter, role = role, rename = rename, sort = sort, down = {} }
 end
 
 local function buildPanelSort(panel)
@@ -919,10 +919,12 @@ local function buildContainerToolbar(panel, inventory)
     if not valid(firstSlot) or not valid(secondSlot) then return nil end
     UI.copySlot(firstSlot, header)
     UI.copySlot(secondSlot, header)
-    return { window = panel, title = title, bar = first, inventory = inventory, key = key, filter = filter, role = role, rename = rename, sort = sort, down = {} }
+    return { window = panel, title = title, bar = first, second = second, inventory = inventory, key = key, filter = filter, role = role, rename = rename, sort = sort, down = {} }
 end
 
-local function markTitle(entry)
+local function markTitle(entry, force)
+    if not force and os.clock() - (entry.titleAt or -100) < TITLE_SECONDS then return end
+    entry.titleAt = os.clock()
     local title = entry.title or try(function() return entry.window.InventoryName end)
     local inventory = try(function() return entry.window.InventoryComponent end)
     if not valid(title) or not valid(inventory) then return end
@@ -1015,8 +1017,12 @@ local function toggleOverview()
     if Overview.isOpen() then Overview.hide() else Overview.show(settings.base_radius, ui.filter) end
 end
 
-local function attended(entry, bar)
-    local over = valid(bar) and try(function() return bar:IsHovered() end) == true
+local function hovered(widget)
+    return valid(widget) and try(function() return widget:IsHovered() end) == true
+end
+
+local function attended(entry, bar, second)
+    local over = hovered(bar) or hovered(second)
     local active = over or entry.wasOver
     entry.wasOver = over
     return active
@@ -1044,7 +1050,7 @@ end
 
 local function renamed(entry, name)
     Core.setCustomName(entry.key, name)
-    markTitle(entry)
+    markTitle(entry, true)
     Markers.relabel()
     if Overview.isOpen() then Overview.refresh(settings.base_radius, ui.filter) end
 end
@@ -1063,7 +1069,7 @@ end
 local function pollControls()
     if Modal.isOpen() then return end
     for _, entry in pairs(ui.windows) do
-        if valid(entry.window) and attended(entry, entry.bar) then
+        if valid(entry.window) and attended(entry, entry.bar, entry.second) then
             if UI.pressed(entry.down, "fb", entry.filter.back.button) then setFilter(ui.filter - 1) end
             if UI.pressed(entry.down, "fn", entry.filter.next.button) then setFilter(ui.filter + 1) end
             local current = roleIndex(Core.roleOf(entry.key))
@@ -1073,7 +1079,7 @@ local function pollControls()
             if changed then
                 Core.setRole(entry.key, ROLES[changed].key)
                 UI.setText(entry.role.text, ROLES[changed].label)
-                markTitle(entry)
+                markTitle(entry, true)
             end
             if UI.pressed(entry.down, "sort", entry.sort.button) then startSort(entry.inventory, entry.sort.text) end
             if UI.pressed(entry.down, "rename", entry.rename.button) then askName(entry) end
@@ -1213,7 +1219,7 @@ local function pollCommand()
         for _, entry in pairs(ui.windows) do
             Core.setRole(entry.key, argument)
             UI.setText(entry.role.text, ROLES[roleIndex(argument)].label)
-            markTitle(entry)
+            markTitle(entry, true)
         end
     elseif verb == "name" then
         for _, entry in pairs(ui.windows) do renamed(entry, argument) end
