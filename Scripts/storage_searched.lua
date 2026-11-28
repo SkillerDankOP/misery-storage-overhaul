@@ -11,31 +11,11 @@ local SCAN_PER_STEP, RESCAN_SECONDS, REFRESH_SECONDS, CREATES_PER_STEP, OPACITY,
 
 local state = { slot = nil, keys = {}, opened = {}, scan = nil, scannedAt = -100, list = {}, active = {} }
 
-local function path() return Core.dataPath("searched-" .. state.slot .. ".txt") end
-
 local function load()
-    local slot = Core.saveSlot()
-    if state.slot == slot then return end
+    local world = Core.loadedWorld()
+    if state.slot == world then return end
     for _, marker in pairs(state.active) do Markers.destroy(marker) end
-    state.slot, state.keys, state.active, state.list, state.scannedAt = slot, {}, {}, {}, -100
-    local file = io.open(path(), "r")
-    if not file then return end
-    for line in file:lines() do
-        local key = line:match("^(.-)%s*$")
-        if key and key ~= "" then state.keys[key] = true end
-    end
-    file:close()
-end
-
-local function save()
-    local lines = {}
-    for key in pairs(state.keys) do lines[#lines + 1] = key end
-    table.sort(lines)
-    local file = io.open(path(), "w")
-    if file then
-        file:write(table.concat(lines, "\n"), "\n")
-        file:close()
-    end
+    state.slot, state.keys, state.active, state.list, state.scannedAt = world, {}, {}, {}, -100
 end
 
 local function lootOwner(inventory)
@@ -64,10 +44,7 @@ local function record()
         end
     end
     state.opened = {}
-    if changed then
-        save()
-        state.scannedAt = -100
-    end
+    if changed then state.scannedAt = -100 end
 end
 
 local function scanner(here, reach)
@@ -107,6 +84,13 @@ local function setShown(marker, visible)
     pcall(function() marker.component:SetVisibility(visible, true) end)
 end
 
+function Searched.debug()
+    local keys, active = 0, 0
+    for _ in pairs(state.keys) do keys = keys + 1 end
+    for _ in pairs(state.active) do active = active + 1 end
+    return { slot = state.slot, searched = keys, nearby = #state.list, indicators = active }
+end
+
 function Searched.clear()
     for key, marker in pairs(state.active) do
         Markers.destroy(marker)
@@ -140,7 +124,6 @@ function Searched.step(settings, menuOpen)
         return
     end
     local reach = settings.marker_distance * 100
-    local camera, viewer = Core.camera()
     local created, seen = 0, {}
     for _, entry in ipairs(state.list) do
         local spot = entry.spot
@@ -160,7 +143,7 @@ function Searched.step(settings, menuOpen)
                 marker.at = os.clock()
                 Markers.apply(marker, labelFor(entry))
             end
-            if marker then setShown(marker, Core.canSee(entry.owner, marker.component, camera, viewer)) end
+            if marker then setShown(marker, Core.canSee(entry.owner)) end
         end
     end
     for key, marker in pairs(state.active) do

@@ -8,6 +8,7 @@ local TOGGLE_BUTTON = "MiddleMouseButton"
 local HIT_TEST_INVISIBLE, HIDDEN = 3, 2
 local TINT = { R = 0.85, G = 0.62, B = 0.25, A = 0.7 }
 local CLEAR = { R = 1.0, G = 1.0, B = 1.0, A = 0.0 }
+local PRUNE_SECONDS = 1.5
 
 local state = { pending = {}, tinted = {}, cells = {}, hooked = false }
 
@@ -77,9 +78,36 @@ local function tint(cell, on)
     end
 end
 
+local function prune(inventory, locked)
+    if next(locked) == nil then return end
+    local address = inventory:GetAddress()
+    state.prunedAt = state.prunedAt or {}
+    if os.clock() - (state.prunedAt[address] or -100) < PRUNE_SECONDS then return end
+    state.prunedAt[address] = os.clock()
+    local _, items = Core.capture(inventory)
+    if not items then return end
+    local filled = {}
+    for _, item in ipairs(items) do
+        for _, index in ipairs(item.cells or { item.root }) do filled[index] = true end
+    end
+    state.emptySeen = state.emptySeen or {}
+    local seen, empty = state.emptySeen[address] or {}, {}
+    local now = {}
+    for index in pairs(locked) do
+        if not filled[index] then
+            if seen[index] then empty[#empty + 1] = index else now[index] = true end
+        end
+    end
+    state.emptySeen[address] = now
+    if #empty > 0 then Core.setLocked(inventory, empty, false) end
+end
+
 function Locks.refresh(panels)
-    local version = Core.lockVersion()
     state.applied = state.applied or {}
+    for _, entry in ipairs(panels) do
+        if valid(entry.inventory) and Core.isOwn(entry.inventory) then prune(entry.inventory, Core.lockedCells(entry.inventory)) end
+    end
+    local version = Core.lockVersion()
     for _, entry in ipairs(panels) do
         local grid = try(function() return entry.panel.GridWidget end)
         local inventory = entry.inventory

@@ -576,7 +576,7 @@ local function chain(factories, doneMessage)
     end
 end
 
-local ui = { windows = {}, panels = {}, column = nil, filter = 1, applied = false, frame = 0, flashes = {} }
+local ui = { windows = {}, panels = {}, failed = {}, column = nil, filter = 1, applied = false, frame = 0, flashes = {} }
 
 local function flash(text, message, restore, frames)
     if not valid(text) then return end
@@ -771,6 +771,7 @@ local function labelWidth(template, labels)
     return math.ceil(longest * size * 0.62)
 end
 
+local COLUMNS_FIELD, NARROW_COLUMNS = "ContainerColumns_14_F97E5A5744D6545EC3C5FD967C512BF1", 8
 local FILTER_LABELS, ROLE_LABELS = {}, {}
 for _, category in ipairs(CATEGORIES) do FILTER_LABELS[#FILTER_LABELS + 1] = category.label end
 for _, role in ipairs(ROLES) do ROLE_LABELS[#ROLE_LABELS + 1] = role.label end
@@ -789,17 +790,28 @@ local function buildWindowToolbar(window)
     UI.addCentered(row, UI.spacer(window, false))
     local owner = try(function() return inventory:GetOwner() end)
     local key = valid(owner) and Core.containerKey(owner) or nil
+    local columns = try(function() return inventory.InventoryDetails[COLUMNS_FIELD] end)
+    local narrow = type(columns) == "number" and columns <= NARROW_COLUMNS
+    local second, buttons = nil, row
+    if narrow then
+        second, buttons = UI.windowPlate(window)
+        if not second then second, buttons = nil, row end
+    end
     local role = UI.selector(window, close, title, labelWidth(title, ROLE_LABELS), ROLES[roleIndex(Core.roleOf(key))].label)
-    UI.addCentered(row, role.root)
-    UI.addFill(row, UI.spacer(window, true))
+    UI.addCentered(buttons, role.root)
+    UI.addFill(buttons, UI.spacer(window, true))
     local rename = UI.textButton(window, close, title, "NAME")
-    UI.addCentered(row, rename.root)
-    UI.addCentered(row, UI.spacer(window, false))
+    UI.addCentered(buttons, rename.root)
+    UI.addCentered(buttons, UI.spacer(window, false))
     local sort = UI.textButton(window, close, title, "SORT")
-    UI.addCentered(row, sort.root)
+    UI.addCentered(buttons, sort.root)
     local slot = UI.insertAt(column, 1, bar)
     if not valid(slot) then return nil end
     UI.copySlot(slot, headerWidget)
+    if second then
+        local secondSlot = UI.insertAt(column, 2, second)
+        if valid(secondSlot) then UI.copySlot(secondSlot, headerWidget) end
+    end
     return { window = window, bar = bar, inventory = inventory, key = key, filter = filter, role = role, rename = rename, sort = sort, down = {} }
 end
 
@@ -865,8 +877,53 @@ local function playerHud()
     if valid(hud) then return hud end
 end
 
+local PLAYER_OWNERS = { BP_SGKController_C = true, BP_GlobalInventoryManager_C = true }
+
+local function containerPanels()
+    local list = {}
+    for _, panel in ipairs(FindAllOf("BP_InventoryPanel_C") or {}) do
+        if isInstance(panel) and try(function() return panel:IsVisible() end) == true then
+            local inventory = try(function() return panel.InventoryComponent end)
+            local owner = valid(inventory) and try(function() return inventory:GetOwner() end)
+            if valid(owner) and not PLAYER_OWNERS[Core.className(owner)] then list[#list + 1] = { panel = panel, inventory = inventory } end
+        end
+    end
+    return list
+end
+
+local function buildContainerToolbar(panel, inventory)
+    local title = try(function() return panel.EquipmentTitleText end)
+    local text, style = try(function() return panel.WeightText end), try(function() return panel.HideViewButton end)
+    local root = UI.treeRoot(panel)
+    local header = root and UI.find(root, "SizeBox_1")
+    local column = valid(header) and try(function() return header:GetParent() end)
+    if not valid(title) or not valid(text) or not valid(style) or not valid(column) then return nil end
+    local first, firstRow = UI.panelPlate(panel, panel)
+    local second, secondRow = UI.panelPlate(panel, panel)
+    if not first or not second then return nil end
+    local filter = UI.selector(panel, style, text, labelWidth(text, FILTER_LABELS), CATEGORIES[ui.filter].label)
+    UI.addCentered(firstRow, filter.root)
+    local owner = try(function() return inventory:GetOwner() end)
+    local key = valid(owner) and Core.containerKey(owner) or nil
+    local role = UI.selector(panel, style, text, labelWidth(text, ROLE_LABELS), ROLES[roleIndex(Core.roleOf(key))].label)
+    UI.addCentered(secondRow, role.root)
+    UI.addFill(secondRow, UI.spacer(panel, true))
+    local rename = UI.textButton(panel, style, text, "NAME")
+    UI.addCentered(secondRow, rename.root)
+    UI.addCentered(secondRow, UI.spacer(panel, false))
+    local sort = UI.textButton(panel, style, text, "SORT")
+    UI.addCentered(secondRow, sort.root)
+    local index = (try(function() return column:GetChildIndex(header) end) or 0) + 1
+    local firstSlot = UI.insertAt(column, index, first)
+    local secondSlot = UI.insertAt(column, index + 1, second)
+    if not valid(firstSlot) or not valid(secondSlot) then return nil end
+    UI.copySlot(firstSlot, header)
+    UI.copySlot(secondSlot, header)
+    return { window = panel, title = title, bar = first, inventory = inventory, key = key, filter = filter, role = role, rename = rename, sort = sort, down = {} }
+end
+
 local function markTitle(entry)
-    local title = try(function() return entry.window.InventoryName end)
+    local title = entry.title or try(function() return entry.window.InventoryName end)
     local inventory = try(function() return entry.window.InventoryComponent end)
     if not valid(title) or not valid(inventory) then return end
     if inventory:GetAddress() ~= entry.inventory:GetAddress() then
@@ -899,8 +956,22 @@ local function sync()
             Searched.noteOpened(try(function() return window.InventoryComponent end))
         end
     end
+    for _, found in ipairs(containerPanels()) do
+        local address = found.panel:GetAddress()
+        alive[address] = true
+        if not ui.windows[address] and not ui.failed[address] then
+            local entry = buildContainerToolbar(found.panel, found.inventory)
+            if entry then ui.windows[address] = entry; ui.applied = false else ui.failed[address] = true end
+            built = true
+        end
+        if ui.windows[address] then markTitle(ui.windows[address]) end
+        Searched.noteOpened(found.inventory)
+    end
     for address, entry in pairs(ui.windows) do
         if not alive[address] or not valid(entry.window) then ui.windows[address] = nil end
+    end
+    for address in pairs(ui.failed) do
+        if not alive[address] then ui.failed[address] = nil end
     end
     mark("windows")
     local panelsAlive = {}
@@ -1146,6 +1217,10 @@ local function pollCommand()
         end
     elseif verb == "name" then
         for _, entry in pairs(ui.windows) do renamed(entry, argument) end
+    elseif verb == "lockcell" then
+        local bag = Core.ownInventories()[1]
+        if bag then Core.setLocked(bag.inventory, { tonumber(argument) or 0 }, true) end
+        log("command lockcell " .. tostring(argument) .. ": " .. (bag and "locked" or "no open bag"))
     elseif verb == "askname" then
         for _, entry in pairs(ui.windows) do askName(entry) return end
     elseif verb == "expand" then
@@ -1232,5 +1307,15 @@ local function sharedContainers(radius)
     return list
 end
 
-if Hub.share then Hub.share({ places = Core.places, containers = sharedContainers, item = sharedItem }) end
+local function debugState()
+    local windows = 0
+    for _ in pairs(ui.windows) do windows = windows + 1 end
+    local locks = 0
+    for _, bag in ipairs(Core.ownInventories()) do
+        for _ in pairs(Core.lockedCells(bag.inventory)) do locks = locks + 1 end
+    end
+    return { markers = Markers.debug(), searched = Searched.debug(), toolbars = windows, locks = locks, slot = Core.saveSlot() }
+end
+
+if Hub.share then Hub.share({ places = Core.places, containers = sharedContainers, item = sharedItem, debug = debugState }) end
 log("START radius=" .. settings.base_radius)

@@ -20,6 +20,7 @@ return Hub.translate({
         ["Marker distance (m)"] = "Дальность меток (м)",
         ["No role"] = "Без роли",
         ["All items"] = "Все вещи",
+        ["Mixed"] = "Разное",
         ["Weapons"] = "Оружие",
         ["Ammo"] = "Патроны",
         ["Gear"] = "Снаряжение",

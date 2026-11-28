@@ -119,6 +119,18 @@ end
 
 Markers.create, Markers.apply, Markers.destroy = create, apply, destroy
 
+function Markers.debug()
+    local active = {}
+    for _, marker in pairs(state.active) do
+        active[#active + 1] = { label = marker.label, seeable = marker.seeable == true, shown = marker.shown == true }
+    end
+    local unlabeled = 0
+    for _, info in pairs(state.info) do
+        if not info.label then unlabeled = unlabeled + 1 end
+    end
+    return { scanned = #state.list, active = active, unlabeled = unlabeled, scanning = state.scan ~= nil }
+end
+
 function Markers.relabel()
     state.info = {}
 end
@@ -143,6 +155,7 @@ local function labelFor(entry, mode, items)
     if custom then return custom, guess, true end
     if mode ~= "all" then return nil end
     if guess then return Core.CATEGORIES[guess].label, guess, false end
+    if items and #items > 0 then return Core.MIXED, nil, false end
 end
 
 local function setShown(marker, visible)
@@ -200,7 +213,6 @@ function Markers.step(settings, menuOpen)
     if not here then return end
     local looked, created, refreshed = lookTarget(), 0, 0
     local reach = settings.marker_distance * 100
-    local camera, viewer = Core.camera()
     state.cursor, state.seen = state.cursor or 1, state.seen or {}
     local seen = state.seen
     local last = math.min(#state.list, state.cursor + ENTRIES_PER_STEP - 1)
@@ -242,7 +254,7 @@ function Markers.step(settings, menuOpen)
                             marker.assigned = assigned
                             pcall(function() marker.widget:SetRenderOpacity(assigned and 1.0 or 0.7) end)
                         end
-                        marker.seeable = Core.canSee(entry.owner, marker.component, camera, viewer)
+                        marker.seeable = Core.canSee(entry.owner)
                         display(marker, address, looked)
                     end
                 end

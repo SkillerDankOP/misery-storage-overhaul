@@ -13,7 +13,7 @@ Sort containers, put everything away in one click, and find any stored item from
 - **Markers** show a container's name or role, or what it mostly holds, above it and in its window title.
 - **Item locks**: middle-click an item in your bags to lock its cells. Deposit and Sort leave locked items alone.
 - **Crafting from storage**: recipe tooltips show how much of each material you carry and how much is in your base. Middle-click a recipe to take the materials for one more craft from base storage.
-- **Searched loot**: containers and bodies you have opened out in the world get a faint label, "Empty" or how many items are left, so you stop checking them twice.
+- **Searched loot**: containers and bodies you have opened out in the world get a faint label, "Empty" or how many items are left, so you stop checking them twice. The game rebuilds those areas when you load, so the labels last until then.
 
 ![](media/lock.gif)
 

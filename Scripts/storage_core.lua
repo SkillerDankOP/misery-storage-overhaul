@@ -39,6 +39,7 @@ Core.CATEGORIES = {
 }
 local T = require("lang")
 for _, category in ipairs(Core.CATEGORIES) do category.label = T(category.label) end
+Core.MIXED = T("Mixed")
 local PREFIX_CATEGORY = {}
 for index, category in ipairs(Core.CATEGORIES) do
     for _, prefix in ipairs(category.prefixes or {}) do PREFIX_CATEGORY[prefix] = index end
@@ -361,24 +362,10 @@ end
 
 Core.saveSlot = saveSlot
 
-local NO_COLOR = { R = 0, G = 0, B = 0, A = 0 }
+local RENDER_TOLERANCE = 0.3
 
-function Core.camera()
-    local player = Core.playerInventory()
-    local pawn = player and try(function() return player.SGKCharacter end)
-    local manager = valid(pawn) and try(function() return pawn.Controller.PlayerCameraManager end)
-    return valid(manager) and try(function() return manager:GetCameraLocation() end), pawn
-end
-
-function Core.canSee(owner, component, camera, pawn)
-    local point = try(function() return component:K2_GetComponentLocation() end)
-    local kismet = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
-    if not point or not camera or not valid(kismet) then return true end
-    local hit = {}
-    local ok = pcall(function() kismet:LineTraceSingle(owner, camera, point, 0, false, { pawn }, 0, hit, true, NO_COLOR, NO_COLOR, 0) end)
-    if not ok or not hit.bBlockingHit then return true end
-    local blocker = try(function() return hit.Component:Get():GetOwner() end)
-    return valid(blocker) and blocker:GetAddress() == owner:GetAddress()
+function Core.canSee(owner)
+    return try(function() return owner:WasRecentlyRendered(RENDER_TOLERANCE) end) ~= false
 end
 
 function Core.loadedWorld()
