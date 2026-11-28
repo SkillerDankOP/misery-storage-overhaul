@@ -9,7 +9,7 @@ local CREATES_PER_UPDATE = 1
 local ENTRIES_PER_STEP, REFRESHES_PER_STEP = 8, 2
 local SCAN_PER_STEP = 20
 local RESCAN_SECONDS, RETRY_SECONDS, WORLD_CHECK_SECONDS = 30, 2, 1
-local REFRESH_SECONDS = 5
+local REFRESH_SECONDS, LOOK_SECONDS = 5, 0.25
 
 local state = { active = {}, info = {}, scan = nil, list = {}, scannedAt = -100 }
 local libraries = {}
@@ -23,10 +23,15 @@ local function library(name)
 end
 
 local function lookTarget()
+    if os.clock() - (state.lookAt or -100) < LOOK_SECONDS then return state.look end
+    state.lookAt, state.look = os.clock(), nil
     for _, plate in ipairs(FindAllOf("BP_ItemName_C") or {}) do
         if Core.isInstance(plate) and try(function() return plate:IsVisible() end) == true then
             local actor = try(function() return plate.LastActor end)
-            if valid(actor) then return actor:GetAddress() end
+            if valid(actor) then
+                state.look = actor:GetAddress()
+                return state.look
+            end
         end
     end
 end

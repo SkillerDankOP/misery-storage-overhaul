@@ -771,7 +771,7 @@ local function labelWidth(template, labels)
     return math.ceil(longest * size * 0.62)
 end
 
-local COLUMNS_FIELD, NARROW_COLUMNS, TITLE_SECONDS = "ContainerColumns_14_F97E5A5744D6545EC3C5FD967C512BF1", 8, 1
+local COLUMNS_FIELD, NARROW_COLUMNS, TITLE_SECONDS, TICK_SECONDS = "ContainerColumns_14_F97E5A5744D6545EC3C5FD967C512BF1", 8, 1, 1 / 120
 local FILTER_LABELS, ROLE_LABELS = {}, {}
 for _, category in ipairs(CATEGORIES) do FILTER_LABELS[#FILTER_LABELS + 1] = category.label end
 for _, role in ipairs(ROLES) do ROLE_LABELS[#ROLE_LABELS + 1] = role.label end
@@ -1154,7 +1154,7 @@ local function tick()
         return
     end
     ui.markerFrame = (ui.markerFrame or 0) + 1
-    if ui.markerFrame % 5 == 0 or open ~= ui.wasOpen then Markers.step(settings, open) mark("markers") end
+    if ui.markerFrame % 10 == 0 or open ~= ui.wasOpen then Markers.step(settings, open) mark("markers") end
     if ui.markerFrame % 5 == 2 or open ~= ui.wasOpen then
         Searched.step(settings, open)
         mark("searched")
@@ -1266,6 +1266,9 @@ end
 
 LoopInGameThreadWithDelay(500, function() pcall(pollCommand) end)
 LoopInGameThreadAfterFrames(1, function()
+    local now = os.clock()
+    if now - (ui.tickAt or -100) < TICK_SECONDS then return end
+    ui.tickAt = now
     local ok, problem = pcall(tick)
     if not ok and not ui.reported then
         ui.reported = true
