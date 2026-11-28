@@ -78,27 +78,46 @@ function Core.categoryOf(id)
 end
 
 local catalog = {}
-function Core.loadCatalog()
-    if catalog.names then return true end
+local loading = nil
+
+local function startCatalog()
     local instance = FindFirstOf("BP_SGKGameInstance_C")
     if not valid(instance) then return false end
-    local names, weights, stacks, icons = {}, {}, {}, {}
-    local details = instance.CachedItemDetails
+    local pending = {}
     pcall(function()
         instance.CachedItemIDToDetailsIndex:ForEach(function(key, value)
-            local id = key:get():ToString()
-            local row = details[value:get() + 1]
-            if row then
-                names[id] = try(function() return row[Key.name]:ToString() end) or id
-                weights[id] = try(function() return row[Key.weight] end) or 0
-                local stacking = try(function() return row[Key.allowStacking] end)
-                stacks[id] = stacking == false and 1 or (try(function() return row[Key.maxStack] end) or 1)
-                icons[id] = try(function() return row[Key.uiDetails][Key.quickIcon] end)
-            end
+            pending[#pending + 1] = { key:get():ToString(), value:get() + 1 }
         end)
     end)
-    catalog.names, catalog.weights, catalog.stacks, catalog.icons = names, weights, stacks, icons
+    loading = { details = instance.CachedItemDetails, pending = pending, position = 1, names = {}, weights = {}, stacks = {}, icons = {} }
     return true
+end
+
+function Core.warmCatalog(budget)
+    if catalog.names then return true end
+    if not loading and not startCatalog() then return false end
+    local work = loading
+    local last = math.min(#work.pending, work.position + (budget or math.huge) - 1)
+    for index = work.position, last do
+        local id, position = work.pending[index][1], work.pending[index][2]
+        local row = try(function() return work.details[position] end)
+        if row then
+            work.names[id] = try(function() return row[Key.name]:ToString() end) or id
+            work.weights[id] = try(function() return row[Key.weight] end) or 0
+            local stacking = try(function() return row[Key.allowStacking] end)
+            work.stacks[id] = stacking == false and 1 or (try(function() return row[Key.maxStack] end) or 1)
+            work.icons[id] = try(function() return row[Key.uiDetails][Key.quickIcon] end)
+        end
+    end
+    work.position = last + 1
+    if work.position <= #work.pending then return false end
+    catalog.names, catalog.weights, catalog.stacks, catalog.icons = work.names, work.weights, work.stacks, work.icons
+    loading = nil
+    return true
+end
+
+function Core.loadCatalog()
+    return Core.warmCatalog(math.huge)
 end
 
 function Core.icon(id)
@@ -236,6 +255,18 @@ local function location(actor)
     return try(function() return actor:K2_GetActorLocation() end)
 end
 
+function Core.playerLocation()
+    local player = Core.playerInventory()
+    local pawn = player and try(function() return player.SGKCharacter end)
+    return valid(pawn) and location(pawn) or nil
+end
+
+function Core.metersBetween(actor, here)
+    local spot = valid(actor) and location(actor)
+    if not spot or not here then return math.huge end
+    return math.sqrt((spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2) / 100
+end
+
 function Core.containerKey(actor)
     local spot = location(actor)
     if not spot then return nil end
@@ -322,8 +353,6 @@ function Core.dataPath(name)
     return Hub.dataPath(name)
 end
 
-local roles = { slot = nil, values = {} }
-
 local function saveSlot()
     local system = FindFirstOf("BP_SaveSystem_C")
     local slot = valid(system) and try(function() return system.SlotName:ToString() end)
@@ -362,22 +391,46 @@ function Core.loadedWorld()
     return "none"
 end
 
-local function rolesPath() return Core.dataPath("roles-" .. roles.slot .. ".txt") end
-
-local function loadRoles()
-    if roles.slot and os.clock() - (roles.checked or -100) < 5 then return end
-    roles.checked = os.clock()
-    local slot = saveSlot()
-    if roles.slot == slot then return end
-    roles.slot, roles.values = slot, {}
-    local file = io.open(rolesPath(), "r")
-    if not file then return end
-    for line in file:lines() do
-        local key, role = line:match("^(.-)=(%w+)%s*$")
-        if key then roles.values[key] = role end
+local function keyedStore(prefix)
+    local store = { slot = nil, values = {}, checked = -100 }
+    local function path() return Core.dataPath(prefix .. "-" .. store.slot .. ".txt") end
+    function store.load()
+        if store.slot and os.clock() - store.checked < 5 then return end
+        store.checked = os.clock()
+        local slot = saveSlot()
+        if store.slot == slot then return end
+        store.slot, store.values = slot, {}
+        local file = io.open(path(), "r")
+        if not file then return end
+        for line in file:lines() do
+            local key, value = line:match("^(.-)=(.-)%s*$")
+            if key and value ~= "" then store.values[key] = value end
+        end
+        file:close()
     end
-    file:close()
+    function store.get(key)
+        if not key then return nil end
+        store.load()
+        return store.values[key]
+    end
+    function store.set(key, value)
+        if not key then return end
+        store.load()
+        store.values[key] = value
+        local lines = {}
+        for name, entry in pairs(store.values) do lines[#lines + 1] = name .. "=" .. entry end
+        table.sort(lines)
+        local file = io.open(path(), "w")
+        if file then
+            file:write(table.concat(lines, "\n"), "\n")
+            file:close()
+        end
+    end
+    return store
 end
+
+local roles, names = keyedStore("roles"), keyedStore("names")
+local NAME_LIMIT = 40
 
 function Core.classify(items)
     local cells, total = {}, 0
@@ -395,6 +448,8 @@ function Core.classify(items)
 end
 
 function Core.markedName(name, key, items)
+    local custom = names.get(key)
+    if custom then return custom end
     local role = Core.roleOf(key)
     for index, category in ipairs(Core.CATEGORIES) do
         if index > 1 and category.key == role then return name .. ": " .. category.label end
@@ -405,23 +460,22 @@ function Core.markedName(name, key, items)
 end
 
 function Core.roleOf(key)
-    if not key then return "none" end
-    loadRoles()
-    return roles.values[key] or "none"
+    return roles.get(key) or "none"
 end
 
 function Core.setRole(key, role)
-    if not key then return end
-    loadRoles()
-    roles.values[key] = role ~= "none" and role or nil
-    local lines = {}
-    for name, value in pairs(roles.values) do lines[#lines + 1] = name .. "=" .. value end
-    table.sort(lines)
-    local file = io.open(rolesPath(), "w")
-    if file then
-        file:write(table.concat(lines, "\n"), "\n")
-        file:close()
-    end
+    roles.set(key, role ~= "none" and role or nil)
+end
+
+function Core.customName(key)
+    return names.get(key)
+end
+
+function Core.setCustomName(key, name)
+    local clean = tostring(name or ""):gsub("[%c=]", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    local length = utf8.len(clean)
+    if length and length > NAME_LIMIT then clean = clean:sub(1, utf8.offset(clean, NAME_LIMIT + 1) - 1) end
+    names.set(key, clean ~= "" and clean or nil)
 end
 
 local locks = { slot = nil, values = {}, checked = -100, version = 0 }

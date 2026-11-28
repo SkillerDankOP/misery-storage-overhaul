@@ -13,7 +13,7 @@ local Key = {
     item = "Item_2_75DA1F3645FDA366094190A853658F2B",
     amount = "Amount_5_9BB6E2444CD3AA340121BA986DA11205",
 }
-local CAPTURES_PER_STEP, SCAN_PER_STEP, REFRESH_SECONDS, MENU_SECONDS, ANNOTATE_SECONDS = 6, 80, 5, 1, 0.25
+local CAPTURES_PER_STEP, SCAN_PER_STEP, REFRESH_SECONDS, MENU_SECONDS, ANNOTATE_SECONDS = 2, 20, 5, 1, 0.25
 
 local state = {
     hooked = false, pending = {}, menu = nil, menuAt = -100, totals = nil, refresh = nil, refreshedAt = -100,
@@ -109,8 +109,10 @@ local function refresher(radius)
         if not list then
             list = Core.cachedContainers(radius)
             if not list then
-                scan = scan or Core.scanner(radius)
-                if not scan.here then return true end
+                if not scan then
+                    scan = Core.scanner(radius)
+                    return not scan.here
+                end
                 if not scan.step(SCAN_PER_STEP) then return false end
                 Core.remember(scan.list, radius)
                 list = scan.list

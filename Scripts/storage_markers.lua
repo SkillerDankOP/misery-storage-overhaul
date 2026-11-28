@@ -7,11 +7,11 @@ local ENTRY_CLASS = "/Game/SurvivalGameKitV2/Blueprints/Widgets/BP_InteractConte
 local VISIBLE, HIDDEN = 4, 2
 local CREATES_PER_UPDATE = 1
 local ENTRIES_PER_STEP, REFRESHES_PER_STEP = 8, 2
-local SCAN_PER_STEP = 60
+local SCAN_PER_STEP = 20
 local RESCAN_SECONDS, RETRY_SECONDS, WORLD_CHECK_SECONDS = 30, 2, 1
 local REFRESH_SECONDS = 5
 
-local state = { active = {}, scan = nil, list = {}, scannedAt = -100 }
+local state = { active = {}, info = {}, scan = nil, list = {}, scannedAt = -100 }
 local libraries = {}
 
 local function library(name)
@@ -119,6 +119,10 @@ end
 
 Markers.create, Markers.apply, Markers.destroy = create, apply, destroy
 
+function Markers.relabel()
+    state.info = {}
+end
+
 function Markers.clear()
     local count = 0
     for key, marker in pairs(state.active) do
@@ -130,12 +134,14 @@ function Markers.clear()
 end
 
 local function labelFor(entry, mode, items)
+    local custom = Core.customName(entry.key)
     local role = Core.roleOf(entry.key)
     for index, category in ipairs(Core.CATEGORIES) do
-        if index > 1 and category.key == role then return category.label, index, true end
+        if index > 1 and category.key == role then return custom or category.label, index, true end
     end
-    if mode ~= "all" then return nil end
     local guess = Core.classify(items)
+    if custom then return custom, guess, true end
+    if mode ~= "all" then return nil end
     if guess then return Core.CATEGORIES[guess].label, guess, false end
 end
 
@@ -167,7 +173,7 @@ function Markers.step(settings, menuOpen)
         local world = Core.loadedWorld()
         if world ~= state.world then
             state.world, state.scannedAt, state.scan = world, -100, nil
-            state.list = {}
+            state.list, state.info = {}, {}
         end
     end
     local stale = #state.list == 0 or not valid(state.list[1].inventory)
@@ -177,6 +183,7 @@ function Markers.step(settings, menuOpen)
             state.list, state.scannedAt = cached, os.clock()
         else
             state.scan = Core.scanner(settings.base_radius)
+            return
         end
     end
     if state.scan then
@@ -210,16 +217,17 @@ function Markers.step(settings, menuOpen)
             end
             if near then
                 local address = entry.owner:GetAddress()
-                local info = entry.marker
-                local due = not info or info.mode ~= settings.markers or (os.clock() - info.at > REFRESH_SECONDS and refreshed < REFRESHES_PER_STEP)
-                if due then
+                local info = state.info[address]
+                local due = not info or info.mode ~= settings.markers or os.clock() - info.at > REFRESH_SECONDS
+                if due and refreshed < REFRESHES_PER_STEP then
                     refreshed = refreshed + 1
                     local _, items = Core.capture(entry.inventory)
                     local label, category, assigned = labelFor(entry, settings.markers, items)
                     info = { at = os.clock(), mode = settings.markers, label = label, assigned = assigned, icon = label and dominant(items, category) }
-                    entry.marker = info
+                    state.info[address] = info
                 end
-                local label, assigned = info.label, info.assigned
+                local label, assigned = info and info.label, info and info.assigned
+                if not info and state.active[address] then seen[address] = true end
                 if label then
                     seen[address] = true
                     local marker = state.active[address]

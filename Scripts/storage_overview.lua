@@ -102,7 +102,7 @@ local function indexWorker(radius)
                     local parent = valid(nested) and try(function() return nested.ParentInventory end)
                     local container = valid(parent) and byInventory[parent:GetAddress()]
                     if container then
-                        work.sources[#work.sources + 1] = { inventory = nested, container = container, nested = true, label = container.name .. " / " .. Core.containerName(nested) }
+                        work.sources[#work.sources + 1] = { inventory = nested, container = container, nested = true, label = (Core.customName(container.key) or container.name) .. " / " .. Core.containerName(nested) }
                     end
                 end
                 work.phase = "capture"

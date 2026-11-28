@@ -31,6 +31,7 @@ local settings = Hub.settings({
     { key = "use_pockets", label = "Use own bags", type = "toggle", default = true },
     { key = "dim_opacity", label = "Filter dimming", type = "number", min = 0.05, max = 0.6, step = 0.05, default = 0.2, display = "percent" },
     { key = "base_radius", label = "Base radius (m)", type = "number", min = 10, max = 300, step = 10, default = 60 },
+    { key = "deposit_range", label = "Deposit range (m)", type = "number", min = 5, max = 300, step = 5, default = 60 },
     { key = "deposit_matching", label = "Deposit to same items", type = "toggle", default = true },
     { key = "deposit_anywhere", label = "Deposit leftovers anywhere", type = "toggle", default = true },
     {
@@ -273,9 +274,10 @@ end
 
 local function depositPlan(base, snaps)
     local containers = {}
+    local here = Core.playerLocation()
     for _, entry in ipairs(base) do
         local grid, items, occupied = snapshot(snaps, entry)
-        if grid then
+        if grid and Core.metersBetween(entry.owner, here) <= settings.deposit_range then
             containers[#containers + 1] = {
                 entry = entry, grid = grid, items = items, occupancy = copyOccupancy(occupied),
                 role = Core.roleOf(entry.key), holds = {},
@@ -787,17 +789,18 @@ local function buildWindowToolbar(window)
     UI.addCentered(row, UI.spacer(window, false))
     local owner = try(function() return inventory:GetOwner() end)
     local key = valid(owner) and Core.containerKey(owner) or nil
-    local roleLabel = UI.text(window, title, "ROLE", 0.5)
-    UI.addCentered(row, roleLabel)
     local role = UI.selector(window, close, title, labelWidth(title, ROLE_LABELS), ROLES[roleIndex(Core.roleOf(key))].label)
     UI.addCentered(row, role.root)
     UI.addFill(row, UI.spacer(window, true))
+    local rename = UI.textButton(window, close, title, "NAME")
+    UI.addCentered(row, rename.root)
+    UI.addCentered(row, UI.spacer(window, false))
     local sort = UI.textButton(window, close, title, "SORT")
     UI.addCentered(row, sort.root)
     local slot = UI.insertAt(column, 1, bar)
     if not valid(slot) then return nil end
     UI.copySlot(slot, headerWidget)
-    return { window = window, bar = bar, inventory = inventory, key = key, filter = filter, role = role, sort = sort, down = {} }
+    return { window = window, bar = bar, inventory = inventory, key = key, filter = filter, role = role, rename = rename, sort = sort, down = {} }
 end
 
 local function buildPanelSort(panel)
@@ -876,8 +879,13 @@ local function markTitle(entry)
     if try(function() return title:GetText():ToString() end) ~= label then UI.setText(title, label) end
 end
 
+local profile = { marks = {}, last = 0 }
+local function mark(label)
+    profile.marks[#profile.marks + 1] = { label, os.clock() }
+end
+
 local function sync()
-    local alive = {}
+    local alive, built = {}, false
     for _, window in ipairs(FindAllOf("BP_ContainerWindow_C") or {}) do
         if isInstance(window) and try(function() return window:IsVisible() end) == true then
             local address = window:GetAddress()
@@ -885,6 +893,7 @@ local function sync()
             if not ui.windows[address] then
                 local entry = buildWindowToolbar(window)
                 if entry then ui.windows[address] = entry; ui.applied = false end
+                built = true
             end
             if ui.windows[address] then markTitle(ui.windows[address]) end
             Searched.noteOpened(try(function() return window.InventoryComponent end))
@@ -893,6 +902,7 @@ local function sync()
     for address, entry in pairs(ui.windows) do
         if not alive[address] or not valid(entry.window) then ui.windows[address] = nil end
     end
+    mark("windows")
     local panelsAlive = {}
     local owned = Core.ownInventories()
     ui.owned = owned
@@ -905,6 +915,7 @@ local function sync()
         if not ui.panels[address] then
             local entry = buildPanelSort(own.panel)
             if entry then entry.inventory = own.inventory; ui.panels[address] = entry end
+            built = true
         else
             ui.panels[address].inventory = own.inventory
         end
@@ -912,13 +923,21 @@ local function sync()
     for address, entry in pairs(ui.panels) do
         if not panelsAlive[address] or not valid(entry.panel) then ui.panels[address] = nil end
     end
+    mark("panels")
     local hud = playerHud()
-    if hud and (not ui.column or not valid(ui.column.list) or ui.column.hud:GetAddress() ~= hud:GetAddress()) then
+    if not hud then return false end
+    if not ui.column or not valid(ui.column.list) or ui.column.hud:GetAddress() ~= hud:GetAddress() then
+        if built then return true end
         ui.column = buildColumnToolbar(hud)
+        mark("column")
+        return ui.column ~= nil and not Overview.isBuiltFor(hud)
     end
-    if hud and not Overview.isBuiltFor(hud) and ui.column then
+    if not Overview.isBuiltFor(hud) then
+        if built then return true end
         Overview.build(hud, CATEGORIES[ui.filter].label, labelWidth(ui.column.filter.text, FILTER_LABELS))
+        mark("overview")
     end
+    return false
 end
 
 local function toggleOverview()
@@ -952,6 +971,24 @@ local function askTake(record, place)
     if not opened then startTake(record, place, total) end
 end
 
+local function renamed(entry, name)
+    Core.setCustomName(entry.key, name)
+    markTitle(entry)
+    Markers.relabel()
+    if Overview.isOpen() then Overview.refresh(settings.base_radius, ui.filter) end
+end
+
+local function askName(entry)
+    if not entry.key then return end
+    Modal.open(playerHud(), {
+        title = T("Name"),
+        text = T("Name this container. Leave it empty to go back to the default name."),
+        input = { value = Core.customName(entry.key) or "", hint = Core.containerName(entry.inventory) },
+        confirm = T("Save"), cancel = T("Cancel"),
+        onConfirm = function(name) renamed(entry, name) end,
+    })
+end
+
 local function pollControls()
     if Modal.isOpen() then return end
     for _, entry in pairs(ui.windows) do
@@ -968,7 +1005,9 @@ local function pollControls()
                 markTitle(entry)
             end
             if UI.pressed(entry.down, "sort", entry.sort.button) then startSort(entry.inventory, entry.sort.text) end
+            if UI.pressed(entry.down, "rename", entry.rename.button) then askName(entry) end
             UI.hoverText(entry.sort.button, entry.sort.text)
+            UI.hoverText(entry.rename.button, entry.rename.text)
             UI.hoverArrow(entry.filter.back) UI.hoverArrow(entry.filter.next)
             UI.hoverArrow(entry.role.back) UI.hoverArrow(entry.role.next)
         end
@@ -1008,10 +1047,7 @@ local function tickFlashes()
     end
 end
 
-local profile = { marks = {}, last = 0 }
-local function mark(label)
-    profile.marks[#profile.marks + 1] = { label, os.clock() }
-end
+local CATALOG_PER_FRAME = 40
 
 local function reportSlow(start)
     local total = (os.clock() - start) * 1000
@@ -1034,6 +1070,12 @@ local function tick()
     tickFlashes()
     local player = Core.playerInventory()
     local open = valid(player) and try(function() return player.InventoryOpen end) == true
+    if not ui.catalogReady then
+        ui.catalogReady = Core.warmCatalog(CATALOG_PER_FRAME)
+        mark("catalog")
+        reportSlow(start)
+        return
+    end
     ui.markerFrame = (ui.markerFrame or 0) + 1
     if ui.markerFrame % 5 == 0 or open ~= ui.wasOpen then Markers.step(settings, open) mark("markers") end
     if ui.markerFrame % 5 == 2 or open ~= ui.wasOpen then
@@ -1050,7 +1092,7 @@ local function tick()
         return
     end
     ui.frame = ui.frame + 1
-    if ui.frame % 15 == 1 then sync() mark("sync") end
+    if ui.frame % 15 == 1 or ui.syncPending then ui.syncPending = sync() mark("sync") end
     if Locks.process() and ui.owned then Locks.refresh(ui.owned) end
     for _, request in ipairs(Crafting.takeRequests()) do startPull(request) end
     Crafting.step(settings.base_radius)
@@ -1102,6 +1144,10 @@ local function pollCommand()
             UI.setText(entry.role.text, ROLES[roleIndex(argument)].label)
             markTitle(entry)
         end
+    elseif verb == "name" then
+        for _, entry in pairs(ui.windows) do renamed(entry, argument) end
+    elseif verb == "askname" then
+        for _, entry in pairs(ui.windows) do askName(entry) return end
     elseif verb == "expand" then
         Overview.expand(argument)
         Overview.render(ui.filter)
