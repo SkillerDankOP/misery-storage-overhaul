@@ -1202,5 +1202,35 @@ Hub.onUnload(function()
     Searched.clear()
     log("removed " .. Markers.clear() .. " markers")
 end)
-if Hub.share then Hub.share({ places = Core.places }) end
+local function sharedItem(id)
+    return {
+        id = id, name = Core.displayName(id), category = Core.CATEGORIES[Core.categoryOf(id)].key,
+        weight = Core.unitWeight(id), maxStack = Core.maxStack(id),
+    }
+end
+
+local function sharedContainers(radius)
+    local list = {}
+    for _, entry in ipairs(Core.baseContainers(tonumber(radius) or settings.base_radius)) do
+        local inventory = entry.inventory
+        list[#list + 1] = {
+            key = entry.key, name = Core.customName(entry.key) or entry.name, role = Core.roleOf(entry.key),
+            distance = entry.distance,
+            items = function()
+                local found = {}
+                if not valid(inventory) then return found end
+                local _, items = Core.capture(inventory)
+                for _, item in ipairs(items or {}) do
+                    local details = sharedItem(item.id)
+                    details.amount = item.amount
+                    found[#found + 1] = details
+                end
+                return found
+            end,
+        }
+    end
+    return list
+end
+
+if Hub.share then Hub.share({ places = Core.places, containers = sharedContainers, item = sharedItem }) end
 log("START radius=" .. settings.base_radius)

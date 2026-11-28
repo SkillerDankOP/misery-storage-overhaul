@@ -23,6 +23,7 @@ Sort containers, put everything away in one click, and find any stored item from
 ## Notes
 - Items move through the game's own inventory actions. Nothing is written into your save.
 - Roles, locks and settings live in %LOCALAPPDATA%\MISERY\Saved\MiseryMods.*
+- For modders: other Hub mods can read nearby containers and their items; see the [modding guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/modding.md).
 - Tested in single-player. Co-op is untested.
 
 ## Source and issues
