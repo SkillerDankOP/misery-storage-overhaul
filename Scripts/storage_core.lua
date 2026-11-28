@@ -463,6 +463,23 @@ function Core.roleOf(key)
     return roles.get(key) or "none"
 end
 
+function Core.places()
+    roles.load()
+    names.load()
+    local found = {}
+    local function add(key)
+        if found[key] then return end
+        local x, y, z = key:match("@(%-?%d+),(%-?%d+),(%-?%d+)$")
+        if not x then return end
+        found[key] = { X = tonumber(x) * 10, Y = tonumber(y) * 10, Z = tonumber(z) * 10, role = roles.values[key], name = names.values[key] }
+    end
+    for key in pairs(roles.values) do add(key) end
+    for key in pairs(names.values) do add(key) end
+    local list = {}
+    for _, place in pairs(found) do list[#list + 1] = place end
+    return list
+end
+
 function Core.setRole(key, role)
     roles.set(key, role ~= "none" and role or nil)
 end

@@ -1202,4 +1202,5 @@ Hub.onUnload(function()
     Searched.clear()
     log("removed " .. Markers.clear() .. " markers")
 end)
+if Hub.share then Hub.share({ places = Core.places }) end
 log("START radius=" .. settings.base_radius)
