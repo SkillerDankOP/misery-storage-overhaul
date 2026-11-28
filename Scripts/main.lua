@@ -6,6 +6,7 @@ local Overview = require("storage_overview")
 local Modal = require("MiseryModal")
 local Markers = require("storage_markers")
 local Locks = require("storage_locks")
+local T = require("lang")
 
 collectgarbage("generational")
 
@@ -16,6 +17,7 @@ local CATEGORIES = Core.CATEGORIES
 
 local settings = Hub.settings({
     title = "Storage",
+    translate = T,
     {
         key = "sort_mode", label = "Sort by", type = "choice", default = "category",
         choices = {
@@ -36,7 +38,7 @@ local settings = Hub.settings({
     { key = "marker_distance", label = "Marker distance (m)", type = "number", min = 2, max = 30, step = 1, default = 8 },
 })
 
-local ROLES = { { key = "none", label = "No role" } }
+local ROLES = { { key = "none", label = T("No role") } }
 for index = 2, #CATEGORIES - 1 do ROLES[#ROLES + 1] = { key = CATEGORIES[index].key, label = CATEGORIES[index].label } end
 local function roleIndex(key)
     for index, role in ipairs(ROLES) do if role.key == key then return index end end
@@ -497,7 +499,7 @@ local function tidyPlan(base, snaps)
         for _, item in ipairs(source.items) do
             local roleKey = CATEGORIES[item.category].key
             local targets = byRole[roleKey]
-            if targets and source.role ~= roleKey and item.quick < 0 then
+            if targets and source.role ~= roleKey then
                 local done = false
                 local limit = Core.maxStack(item.id)
                 if limit > 1 then
@@ -542,6 +544,14 @@ local function tidyPlan(base, snaps)
     for container in pairs(touched) do
         if container.role ~= "none" then sortTargets[#sortTargets + 1] = container.entry.inventory end
     end
+    if #steps == 0 then
+        local roled, items = 0, 0
+        for _, container in ipairs(containers) do
+            if container.role ~= "none" then roled = roled + 1 end
+            items = items + #container.items
+        end
+        log(string.format("tidy: nothing to move (%d of %d containers captured, %d with roles, %d items)", #containers, #base, roled, items))
+    end
     return steps, sortTargets
 end
 
@@ -561,7 +571,7 @@ local function chain(factories, doneMessage)
     end
 end
 
-local ui = { windows = {}, panels = {}, column = nil, filter = 1, applied = false, frame = 0, flashes = {}, tidyArmed = nil }
+local ui = { windows = {}, panels = {}, column = nil, filter = 1, applied = false, frame = 0, flashes = {} }
 
 local function flash(text, message, restore, frames)
     if not valid(text) then return end
@@ -631,8 +641,8 @@ local function startDeposit(text)
         return Jobs.sequence(player, steps, {
             onRefused = rememberRefusal,
             doneMessage = function(stored)
-                if stored == carried then return "STORED " .. stored end
-                return "STORED " .. stored .. "/" .. carried
+                if stored == carried then return T("STORED %d", stored) end
+                return T("STORED %d/%d", stored, carried)
             end,
         })
     end), reporter(text, "DEPOSIT"), "deposit")
@@ -653,27 +663,36 @@ local function startTake(record, place, amount)
     end, "take")
 end
 
-local function startTidy(text)
+local function tidyJob(player, steps, sortTargets)
+    local factories = {}
+    if #steps > 0 then factories[1] = function() return Jobs.sequence(player, steps, { onRefused = rememberRefusal }) end end
+    for _, inventory in ipairs(sortTargets) do
+        factories[#factories + 1] = function() return sortStepper(inventory, player) end
+    end
+    return chain(factories, "TIDIED")
+end
+
+local function startTidy(text, skipConfirm)
     local player = Core.playerInventory()
     if not valid(player) then return end
     if Jobs.busy() then flash(text, "BUSY", "TIDY", 60) return end
-    if not ui.tidyArmed or ui.frame - ui.tidyArmed > 180 then
-        ui.tidyArmed = ui.frame
-        flash(text, "CONFIRM?", "TIDY", 180)
-        return
-    end
-    ui.tidyArmed = nil
     Jobs.start(scanThen(function(base, snaps)
         local steps, sortTargets = tidyPlan(base, snaps)
         if not steps then return nil, sortTargets end
+        if #steps == 0 and #sortTargets == 0 then return nil, "TIDY ALREADY" end
         log(string.format("tidy: %d moves, %d containers to sort", #steps, #sortTargets))
-        local factories = {}
-        if #steps > 0 then factories[1] = function() return Jobs.sequence(player, steps, { onRefused = rememberRefusal }) end end
-        for _, inventory in ipairs(sortTargets) do
-            factories[#factories + 1] = function() return sortStepper(inventory, player) end
-        end
-        if #factories == 0 then return nil, "TIDY ALREADY" end
-        return chain(factories, "TIDIED")
+        if skipConfirm then return tidyJob(player, steps, sortTargets) end
+        local opened = Modal.open({
+            title = T("Tidy"),
+            text = T("Move %d items to containers with a matching role, then sort %d containers?", #steps, #sortTargets),
+            confirm = T("Tidy"), cancel = T("Cancel"),
+            onConfirm = function()
+                if Jobs.busy() then flash(text, "BUSY", "TIDY", 60) return end
+                Jobs.start(tidyJob(player, steps, sortTargets), reporter(text, "TIDY"), "tidy")
+            end,
+        })
+        if not opened then return tidyJob(player, steps, sortTargets) end
+        return nil, "TIDY"
     end), reporter(text, "TIDY"), "tidy")
 end
 
@@ -686,7 +705,7 @@ end
 local function labelWidth(template, labels)
     local size = try(function() return template.Font.Size end) or 20
     local longest = 0
-    for _, label in ipairs(labels) do longest = math.max(longest, #label) end
+    for _, label in ipairs(labels) do longest = math.max(longest, utf8.len(label) or #label) end
     return math.ceil(longest * size * 0.62)
 end
 
@@ -774,7 +793,7 @@ local function buildColumnToolbar(hud)
     local panelPadding = UI.structValue and UI.structValue(try(function() return panel.Slot end), "Padding", "margin")
     if panelPadding then pcall(function() slot:SetPadding(panelPadding) end) end
     pcall(function() slot:SetSize({ SizeRule = 0, Value = 1.0 }) end)
-    return { hud = hud, list = list, bar = plateMap.EquipmentTitleBorder or bar, filter = filter, deposit = deposit, storage = storage, down = {} }
+    return { hud = hud, list = list, root = bar, bar = plateMap.EquipmentTitleBorder or bar, filter = filter, deposit = deposit, storage = storage, down = {} }
 end
 
 local function playerHud()
@@ -856,16 +875,16 @@ local function askTake(record, place)
     local hud = playerHud()
     if total <= 1 or not hud then return startTake(record, place, total) end
     local opened = Modal.open(hud, {
-        title = "Take",
+        title = T("Take"),
         text = record.name .. "\n" .. place.source.label,
         range = { min = 1, max = total, value = total },
         presets = {
-            { label = "ONE", value = 1 },
-            { label = "HALF", value = math.max(1, total // 2) },
-            { label = "ALL", value = total },
+            { label = T("ONE"), value = 1 },
+            { label = T("HALF"), value = math.max(1, total // 2) },
+            { label = T("ALL"), value = total },
         },
         format = function(value) return string.format("%d / %d", value, total) end,
-        confirm = "Take", cancel = "Cancel",
+        confirm = T("Take"), cancel = T("Cancel"),
         onConfirm = function(value) startTake(record, place, value) end,
     })
     if not opened then startTake(record, place, total) end
@@ -992,7 +1011,22 @@ local function pollCommand()
         toggleOverview()
     elseif verb == "tidy" then
         local text = Overview.tidyText()
-        if text then startTidy(text); ui.frame = ui.frame + 1; startTidy(text) end
+        if text then startTidy(text, argument == "now") end
+    elseif verb == "roleroomy" then
+        local best, bestFree = nil, -1
+        for _, entry in ipairs(Core.cachedContainers(settings.base_radius) or {}) do
+            local grid, _, occupied = Core.capture(entry.inventory)
+            if entry.key and grid then
+                local free = grid.size
+                for _ in pairs(grid.blocked) do free = free - 1 end
+                for _ in pairs(occupied or {}) do free = free - 1 end
+                if free > bestFree then best, bestFree = entry, free end
+            end
+        end
+        if best then
+            Core.setRole(best.key, argument)
+            log(string.format("role %s on %s (%d free cells)", argument, best.key, bestFree))
+        end
     elseif verb == "role" then
         for _, entry in pairs(ui.windows) do
             Core.setRole(entry.key, argument)
@@ -1036,5 +1070,15 @@ LoopInGameThreadAfterFrames(1, function()
         ui.reported = true
         log("tick failed: " .. tostring(problem))
     end
+end)
+Hub.onUnload(function()
+    local function remove(widget)
+        if valid(widget) then pcall(function() widget:RemoveFromParent() end) end
+    end
+    for _, entry in pairs(ui.windows) do remove(entry.bar) end
+    for _, entry in pairs(ui.panels) do remove(entry.sort.root) end
+    if ui.column then remove(ui.column.root) end
+    Overview.destroy()
+    log("removed " .. Markers.clear() .. " markers")
 end)
 log("START radius=" .. settings.base_radius)

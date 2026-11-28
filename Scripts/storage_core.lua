@@ -37,6 +37,8 @@ Core.CATEGORIES = {
     { key = "artifacts", label = "Artifacts", prefixes = { "Artifact" } },
     { key = "other", label = "Other" },
 }
+local T = require("lang")
+for _, category in ipairs(Core.CATEGORIES) do category.label = T(category.label) end
 local PREFIX_CATEGORY = {}
 for index, category in ipairs(Core.CATEGORIES) do
     for _, prefix in ipairs(category.prefixes or {}) do PREFIX_CATEGORY[prefix] = index end
@@ -243,7 +245,7 @@ end
 function Core.containerName(inventory)
     local name = try(function() return inventory.InventoryDetails[Key.containerName]:ToString() end)
     if name and name ~= "" then return name end
-    return "Container"
+    return T("Container")
 end
 
 local STORAGE_CLASS = "/Game/SurvivalGameKitV2/Blueprints/BuildParts/BP_MasterStorageBuildPart.BP_MasterStorageBuildPart_C"

@@ -1,5 +1,6 @@
 local Core = require("storage_core")
 local MiseryUI = require("MiseryUI")
+local T = require("lang")
 
 local UI = {}
 local valid, try = Core.valid, Core.try
@@ -85,7 +86,7 @@ function UI.text(owner, template, label, opacity)
         pcall(function() block:SetColorAndOpacity(template.ColorAndOpacity) end)
     end
     pcall(function() block:SetRenderOpacity(opacity or 0.7) end)
-    pcall(function() block:SetText(FText(label)) end)
+    pcall(function() block:SetText(FText(T(label))) end)
     return block
 end
 
@@ -233,7 +234,7 @@ function UI.hoverArrow(entry)
 end
 
 function UI.setText(block, label)
-    if valid(block) then pcall(function() block:SetText(FText(label)) end) end
+    if valid(block) then pcall(function() block:SetText(FText(T(label))) end) end
 end
 
 return UI

@@ -118,10 +118,13 @@ local function apply(marker, label, iconId)
 end
 
 function Markers.clear()
+    local count = 0
     for key, marker in pairs(state.active) do
         destroy(marker)
         state.active[key] = nil
+        count = count + 1
     end
+    return count
 end
 
 local function labelFor(entry, mode, items)

@@ -1,5 +1,6 @@
 local Core = require("storage_core")
 local UI = require("storage_ui")
+local T = require("lang")
 
 local Overview = {}
 local valid, try = Core.valid, Core.try
@@ -156,7 +157,7 @@ local function searchBox(hud, t)
     end)
     local color = UI.structValue(t.plateText, "ColorAndOpacity", "slateColor")
     if color then pcall(function() box:SetForegroundColor(color.SpecifiedColor) end) end
-    pcall(function() box:SetHintText(FText("SEARCH")) end)
+    pcall(function() box:SetHintText(FText(T("SEARCH"))) end)
     pcall(function() box:SetJustification(0) end)
     local slot = UI.addFill(row, box)
     local panelRoot = UI.treeRoot(t.panel)
@@ -180,7 +181,7 @@ function Overview.build(hud, filterLabel, filterWidth)
     })
     local title, list = map.TextBlock_187, map.VerticalBox_114
     if not valid(root) or not valid(title) or not valid(list) then return false end
-    pcall(function() title:SetText(FText("Storage")) end)
+    pcall(function() title:SetText(FText(T("Storage"))) end)
 
     local bar, row = UI.panelPlate(hud, t.panel)
     if bar then
@@ -253,7 +254,7 @@ local function renderWorker(filter)
     end
     UI.clear(state.list)
     state.rows = {}
-    UI.setText(state.summary, string.format("%d IN BASE", #(state.index.containers or {})))
+    UI.setText(state.summary, T("%d IN BASE", #(state.index.containers or {})))
     return function()
         local last = math.min(#records, position + ROWS_PER_FRAME - 1)
         for index = position, last do
@@ -273,7 +274,7 @@ local function renderWorker(filter)
             pcall(function() name:SetTextOverflowPolicy(1) end)
             local nameSlot = UI.addFill(row, name)
             pcall(function() nameSlot:SetVerticalAlignment(2) end)
-            UI.addCentered(row, bodyText(hud, string.format("x%d  in %d", record.total, #record.places), 1, 0.6))
+            UI.addCentered(row, bodyText(hud, T("x%d  in %d", record.total, #record.places), 1, 0.6))
             local rowRoot, button = UI.overlayButton(hud, state.t.buttonStyle, row)
             addLine(rowRoot, { Left = inset, Top = inset * 0.25, Right = inset * 2, Bottom = 0 })
             local entry = { record = record, button = button, down = {} }
@@ -357,6 +358,12 @@ function Overview.hide()
         pcall(function() anchor:SetVisibility(previous) end)
     end
     state.anchorVisibility, state.worker, state.open = nil, nil, false
+end
+
+function Overview.destroy()
+    Overview.hide()
+    if valid(state.root) then pcall(function() state.root:RemoveFromParent() end) end
+    state.root = nil
 end
 
 function Overview.isOpen() return state.open and valid(state.root) end
