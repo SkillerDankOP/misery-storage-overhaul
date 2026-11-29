@@ -69,6 +69,9 @@ return Hub.translate({
         ["HALF"] = "ПОЛОВИНА",
         ["ALL"] = "ВСЁ",
         ["Cancel"] = "Отмена",
+        ["No container has a role yet. Give containers a role with the arrows in their toolbar, or tidy by what each container mostly holds now."] =
+            "Ни у одного контейнера нет роли. Задайте роль стрелками на панели контейнера или уберите по тому, что в каждом контейнере сейчас больше всего.",
+        ["By contents"] = "По содержимому",
         ["%d carried, %d in base"] = "%d с собой, %d в базе",
         ["%d carried"] = "%d с собой",
         ["Middle-click: take materials for one more from base storage"] = "Средняя кнопка: взять со склада материалы ещё на один",

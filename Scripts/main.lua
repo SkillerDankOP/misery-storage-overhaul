@@ -479,12 +479,19 @@ local function removeItem(occupancy, item)
     end
 end
 
-local function tidyPlan(base, snaps)
+local function guessedRole(items)
+    local index = Core.classify(items)
+    if index and index > 1 and index < #CATEGORIES then return CATEGORIES[index].key end
+    return "none"
+end
+
+local function tidyPlan(base, snaps, byContents)
     local containers, byRole = {}, {}
     for _, entry in ipairs(base) do
         local grid, items, occupied = snapshot(snaps, entry)
         if grid then
-            local container = { entry = entry, grid = grid, items = items, occupancy = copyOccupancy(occupied), role = Core.roleOf(entry.key) }
+            local role = byContents and guessedRole(items) or Core.roleOf(entry.key)
+            local container = { entry = entry, grid = grid, items = items, occupancy = copyOccupancy(occupied), role = role }
             annotate(items)
             containers[#containers + 1] = container
             if container.role ~= "none" then
@@ -606,26 +613,66 @@ local function setFilter(index)
     ui.applied = false
 end
 
-local function applyFilter()
-    local dim = settings.dim_opacity
+local DIM_PER_TICK, DIM_GRID_TICKS = 16, 30
+local dimming = { grids = {}, counts = {}, icons = {}, cursor = 1, listedAt = -100 }
+
+local function iconCount(grid)
+    return try(function() return grid.InvItemIcons:GetArrayNum() end) or 0
+end
+
+local function listIcons()
+    dimming.grids, dimming.counts, dimming.icons, dimming.cursor = {}, {}, {}, 1
     for _, grid in ipairs(FindAllOf("BP_InventoryGrid_C") or {}) do
         if isInstance(grid) and try(function() return grid:IsVisible() end) == true then
+            dimming.grids[#dimming.grids + 1] = grid
+            dimming.counts[#dimming.counts + 1] = iconCount(grid)
             pcall(function()
                 grid.InvItemIcons:ForEach(function(_, wrapped)
                     local icon = wrapped:get()
-                    if valid(icon) then
-                        local opacity = 1.0
-                        if ui.filter ~= 1 then
-                            local id = try(function() return icon.LastItem[Core.Key.id]:ToString() end)
-                            if id and id ~= "None" and Core.categoryOf(id) ~= ui.filter then opacity = dim end
-                        end
-                        if try(function() return icon:GetRenderOpacity() end) ~= opacity then pcall(function() icon:SetRenderOpacity(opacity) end) end
-                    end
+                    if valid(icon) then dimming.icons[#dimming.icons + 1] = icon end
                 end)
             end)
         end
     end
-    ui.applied = ui.filter == 1
+    dimming.listedAt = ui.frame
+end
+
+local function dimIcon(icon, dim)
+    if not valid(icon) then return end
+    local opacity = 1.0
+    if ui.filter ~= 1 then
+        local id = try(function() return icon.LastItem[Core.Key.id]:ToString() end)
+        if id and id ~= "None" and Core.categoryOf(id) ~= ui.filter then opacity = dim end
+    end
+    if try(function() return icon:GetRenderOpacity() end) ~= opacity then pcall(function() icon:SetRenderOpacity(opacity) end) end
+end
+
+local function gridsChanged()
+    for index, grid in ipairs(dimming.grids) do
+        if not valid(grid) or iconCount(grid) ~= dimming.counts[index] then return true end
+    end
+    return false
+end
+
+local function applyFilter()
+    local dim = settings.dim_opacity
+    local full = not ui.applied or gridsChanged()
+    if full or ui.frame - dimming.listedAt >= DIM_GRID_TICKS then
+        local before = #dimming.grids
+        listIcons()
+        full = full or #dimming.grids ~= before
+    end
+    local icons = dimming.icons
+    if full then
+        for _, icon in ipairs(icons) do dimIcon(icon, dim) end
+    elseif #icons > 0 then
+        for _ = 1, math.min(DIM_PER_TICK, #icons) do
+            if dimming.cursor > #icons then dimming.cursor = 1 end
+            dimIcon(icons[dimming.cursor], dim)
+            dimming.cursor = dimming.cursor + 1
+        end
+    end
+    ui.applied = true
 end
 
 local function startSort(target, text)
@@ -734,12 +781,21 @@ local function tidyJob(player, steps, sortTargets)
     return chain(factories, "TIDIED")
 end
 
-local function startTidy(text, skipConfirm)
+local function startTidy(text, skipConfirm, byContents)
     local player = Core.playerInventory()
     if not valid(player) then return end
     if Jobs.busy() then flash(text, "BUSY", "TIDY", 60) return end
     Jobs.start(scanThen(function(base, snaps)
-        local steps, sortTargets = tidyPlan(base, snaps)
+        local steps, sortTargets = tidyPlan(base, snaps, byContents)
+        if not steps and sortTargets == "NO ROLES" and not byContents and not skipConfirm then
+            local asked = Modal.open({
+                title = T("Tidy"),
+                text = T("No container has a role yet. Give containers a role with the arrows in their toolbar, or tidy by what each container mostly holds now."),
+                confirm = T("By contents"), cancel = T("Cancel"),
+                onConfirm = function() startTidy(text, false, true) end,
+            })
+            if asked then return nil, "TIDY" end
+        end
         if not steps then return nil, sortTargets end
         if #steps == 0 and #sortTargets == 0 then return nil, "TIDY ALREADY" end
         log(string.format("tidy: %d moves, %d containers to sort", #steps, #sortTargets))
@@ -805,14 +861,12 @@ local function buildWindowToolbar(window)
     UI.addCentered(buttons, UI.spacer(window, false))
     local sort = UI.textButton(window, close, title, "SORT")
     UI.addCentered(buttons, sort.root)
-    local slot = UI.insertAt(column, 1, bar)
-    if not valid(slot) then return nil end
-    UI.copySlot(slot, headerWidget)
-    if second then
-        local secondSlot = UI.insertAt(column, 2, second)
-        if valid(secondSlot) then UI.copySlot(secondSlot, headerWidget) end
-    end
-    return { window = window, bar = bar, second = second, inventory = inventory, key = key, filter = filter, role = role, rename = rename, sort = sort, down = {} }
+    local layer = UI.layerBelow(window, headerWidget, { bar, second })
+    if not layer then return nil end
+    return {
+        window = window, bar = bar, second = second, layer = layer, inventory = inventory, key = key,
+        filter = filter, role = role, rename = rename, sort = sort, down = {},
+    }
 end
 
 local function buildPanelSort(panel)
@@ -860,15 +914,14 @@ local function buildColumnToolbar(hud)
     UI.addCentered(row, UI.spacer(list, false))
     local storage = UI.textButton(list, style, text, "STORAGE")
     UI.addCentered(row, storage.root)
-    local index = (try(function() return column:GetChildIndex(titleBlock) end) or 1) + 1
-    local slot = UI.insertAt(column, index, bar)
-    if not valid(slot) then return nil end
-    local scrollArea = try(function() return column:GetChildAt(index + 1) end)
-    if valid(scrollArea) then UI.copySlot(slot, scrollArea) end
-    local panelPadding = UI.structValue and UI.structValue(try(function() return panel.Slot end), "Padding", "margin")
-    if panelPadding then pcall(function() slot:SetPadding(panelPadding) end) end
-    pcall(function() slot:SetSize({ SizeRule = 0, Value = 1.0 }) end)
-    return { hud = hud, list = list, root = bar, bar = plateMap.EquipmentTitleBorder or bar, filter = filter, deposit = deposit, storage = storage, down = {} }
+    local panelPadding = UI.structValue(try(function() return panel.Slot end), "Padding", "margin")
+    local layer = UI.layerBelow(list, titleBlock, { bar })
+    if not layer then return nil end
+    if panelPadding then pcall(function() bar.Slot:SetPadding(panelPadding) end) end
+    return {
+        hud = hud, list = list, root = bar, layer = layer, bar = plateMap.EquipmentTitleBorder or bar,
+        filter = filter, deposit = deposit, storage = storage, down = {},
+    }
 end
 
 local function playerHud()
@@ -913,13 +966,12 @@ local function buildContainerToolbar(panel, inventory)
     UI.addCentered(secondRow, UI.spacer(panel, false))
     local sort = UI.textButton(panel, style, text, "SORT")
     UI.addCentered(secondRow, sort.root)
-    local index = (try(function() return column:GetChildIndex(header) end) or 0) + 1
-    local firstSlot = UI.insertAt(column, index, first)
-    local secondSlot = UI.insertAt(column, index + 1, second)
-    if not valid(firstSlot) or not valid(secondSlot) then return nil end
-    UI.copySlot(firstSlot, header)
-    UI.copySlot(secondSlot, header)
-    return { window = panel, title = title, bar = first, second = second, inventory = inventory, key = key, filter = filter, role = role, rename = rename, sort = sort, down = {} }
+    local stack = UI.stackInside(panel, header, { first, second })
+    if not stack then return nil end
+    return {
+        window = panel, title = title, bar = first, second = second, stack = stack, inventory = inventory, key = key,
+        filter = filter, role = role, rename = rename, sort = sort, down = {},
+    }
 end
 
 local function markTitle(entry, force)
@@ -970,8 +1022,9 @@ local function sync()
         Searched.noteOpened(found.inventory)
     end
     for address, entry in pairs(ui.windows) do
-        if not alive[address] or not valid(entry.window) then ui.windows[address] = nil end
+        if not alive[address] or not valid(entry.window) then ui.windows[address] = nil else UI.fitLayer(entry.layer) end
     end
+    if ui.column then UI.fitLayer(ui.column.layer) end
     for address in pairs(ui.failed) do
         if not alive[address] then ui.failed[address] = nil end
     end
@@ -999,16 +1052,16 @@ local function sync()
     mark("panels")
     local hud = playerHud()
     if not hud then return false end
+    if not Overview.isBuiltFor(hud) then
+        if built then return true end
+        local made = Overview.build(hud, CATEGORIES[ui.filter].label, function(template) return labelWidth(template, FILTER_LABELS) end)
+        mark("overview")
+        if made then return true end
+    end
     if not ui.column or not valid(ui.column.list) or ui.column.hud:GetAddress() ~= hud:GetAddress() then
         if built then return true end
         ui.column = buildColumnToolbar(hud)
         mark("column")
-        return ui.column ~= nil and not Overview.isBuiltFor(hud)
-    end
-    if not Overview.isBuiltFor(hud) then
-        if built then return true end
-        Overview.build(hud, CATEGORIES[ui.filter].label, labelWidth(ui.column.filter.text, FILTER_LABELS))
-        mark("overview")
     end
     return false
 end
@@ -1176,7 +1229,7 @@ local function tick()
     mark("crafting")
     pollControls()
     mark("poll")
-    if not ui.applied or (ui.filter ~= 1 and ui.frame % 10 == 0) then applyFilter() mark("filter") end
+    if not ui.applied or ui.filter ~= 1 then applyFilter() mark("filter") end
     reportSlow(start)
 end
 
@@ -1199,7 +1252,7 @@ local function pollCommand()
         toggleOverview()
     elseif verb == "tidy" then
         local text = Overview.tidyText()
-        if text then startTidy(text, argument == "now") end
+        if text then startTidy(text, argument == "now", argument == "contents") end
     elseif verb == "roleroomy" then
         local best, bestFree = nil, -1
         for _, entry in ipairs(Core.cachedContainers(settings.base_radius) or {}) do
@@ -1231,7 +1284,11 @@ local function pollCommand()
         for _, entry in pairs(ui.windows) do askName(entry) return end
     elseif verb == "expand" then
         Overview.expand(argument)
-        Overview.render(ui.filter)
+        Overview.render(ui.filter, true)
+    elseif verb == "row" then
+        if not Overview.pressRow(argument) then log("command row: no row " .. argument) end
+    elseif verb == "scroll" then
+        Overview.scrollTo(tonumber(argument) or 0)
     elseif verb == "take" or verb == "open" or verb == "ask" then
         local id, index, amount = argument:match("^(%S+)%s*(%d*)%s*(%d*)$")
         local record, place = Overview.findPlace(id or "", tonumber(index) or 1)
@@ -1279,9 +1336,11 @@ Hub.onUnload(function()
     local function remove(widget)
         if valid(widget) then pcall(function() widget:RemoveFromParent() end) end
     end
-    for _, entry in pairs(ui.windows) do remove(entry.bar) end
+    for _, entry in pairs(ui.windows) do
+        if entry.layer then UI.removeLayer(entry.layer) elseif entry.stack then UI.unstack(entry.stack) end
+    end
     for _, entry in pairs(ui.panels) do remove(entry.sort.root) end
-    if ui.column then remove(ui.column.root) end
+    if ui.column then UI.removeLayer(ui.column.layer) end
     Overview.destroy()
     Searched.clear()
     log("removed " .. Markers.clear() .. " markers")
@@ -1323,7 +1382,10 @@ local function debugState()
     for _, bag in ipairs(Core.ownInventories()) do
         for _ in pairs(Core.lockedCells(bag.inventory)) do locks = locks + 1 end
     end
-    return { markers = Markers.debug(), searched = Searched.debug(), toolbars = windows, locks = locks, slot = Core.saveSlot() }
+    return {
+        markers = Markers.debug(), searched = Searched.debug(), toolbars = windows, locks = locks, slot = Core.saveSlot(),
+        overview = Overview.debug(), filter = ui.filter,
+    }
 end
 
 if Hub.share then Hub.share({ places = Core.places, containers = sharedContainers, item = sharedItem, debug = debugState }) end

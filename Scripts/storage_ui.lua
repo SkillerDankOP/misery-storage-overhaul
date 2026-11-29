@@ -196,21 +196,138 @@ local function applySlot(slot, settings)
     if settings.vertical ~= nil then pcall(function() slot:SetVerticalAlignment(settings.vertical) end) end
 end
 
-function UI.insertAt(panel, index, widget)
-    UI.own(widget)
-    local inserted = try(function() return panel:InsertChildAt(index, widget) end)
-    if valid(inserted) and try(function() return panel:GetChildIndex(widget) end) == index then return inserted end
-    if valid(inserted) then pcall(function() panel:RemoveChild(widget) end) end
+local userWidget
+
+local function holdsUserWidget(widget)
+    userWidget = valid(userWidget) and userWidget or StaticFindObject("/Script/UMG.UserWidget")
+    if not valid(widget) or not valid(userWidget) then return true end
+    if try(function() return widget:IsA(userWidget) end) ~= false then return true end
+    local count = try(function() return widget:GetChildrenCount() end) or 0
+    for index = 0, count - 1 do
+        if holdsUserWidget(try(function() return widget:GetChildAt(index) end)) then return true end
+    end
+    return false
+end
+
+function UI.insertAll(panel, index, widgets)
     local count = try(function() return panel:GetChildrenCount() end) or 0
     local moved = {}
     for position = index, count - 1 do
         local child = try(function() return panel:GetChildAt(position) end)
-        if valid(child) then moved[#moved + 1] = { widget = child, settings = slotSettings(child) } end
+        if holdsUserWidget(child) then return nil end
+        moved[#moved + 1] = { widget = child, settings = slotSettings(child) }
     end
     for position = count - 1, index, -1 do pcall(function() panel:RemoveChildAt(position) end) end
-    local slot = panel:AddChild(widget)
+    local slots = {}
+    for _, widget in ipairs(widgets) do
+        UI.own(widget)
+        slots[#slots + 1] = panel:AddChild(widget)
+    end
     for _, entry in ipairs(moved) do applySlot(panel:AddChild(entry.widget), entry.settings) end
-    return slot
+    return slots
+end
+
+function UI.insertAt(panel, index, widget)
+    local slots = UI.insertAll(panel, index, { widget })
+    return slots and slots[1]
+end
+
+local SELF_HIT_ONLY, NO_HIT, TOP = 4, 3, 1
+
+local function desiredHeight(widget)
+    pcall(function() widget:ForceLayoutPrepass() end)
+    return try(function() return widget:GetDesiredSize().Y end) or 0
+end
+
+function UI.layerBelow(owner, anchor, rows)
+    local column = try(function() return anchor:GetParent() end)
+    local overlay = valid(column) and try(function() return column:GetParent() end)
+    if not valid(overlay) or Core.className(overlay) ~= "Overlay" then return nil end
+    local layer = UI.make(owner, "VerticalBox")
+    if not valid(layer) then return nil end
+    pcall(function() layer:SetVisibility(SELF_HIT_ONLY) end)
+    local ghosts = {}
+    local last = try(function() return column:GetChildIndex(anchor) end) or -1
+    for index = 0, last do
+        local child = try(function() return column:GetChildAt(index) end)
+        local ghost = UI.make(owner, "Spacer")
+        if not valid(child) or not valid(ghost) then return nil end
+        pcall(function() ghost:SetVisibility(NO_HIT) end)
+        applySlot(layer:AddChildToVerticalBox(ghost), { padding = slotSettings(child).padding })
+        ghosts[#ghosts + 1] = { source = child, ghost = ghost }
+    end
+    for _, row in ipairs(rows) do layer:AddChildToVerticalBox(row) end
+    local slot = overlay:AddChildToOverlay(layer)
+    MiseryUI.copySlot(slot, column)
+    pcall(function() slot:SetVerticalAlignment(TOP) end)
+    local following = try(function() return column:GetChildAt(last + 1) end)
+    local spaced = valid(following) and following or anchor
+    local padding = slotSettings(spaced).padding or { Left = 0, Top = 0, Right = 0, Bottom = 0 }
+    local handle = { layer = layer, spaced = spaced, below = spaced ~= anchor, ghosts = ghosts, rows = rows, padding = padding, room = -1 }
+    if valid(following) and Core.className(following) == "SizeBox" and try(function() return following.bOverride_HeightOverride end) == true then
+        handle.squeeze = following
+    end
+    UI.own(layer)
+    UI.fitLayer(handle)
+    return handle
+end
+
+function UI.fitLayer(handle)
+    if not handle or not valid(handle.layer) or not valid(handle.spaced) then return end
+    for _, entry in ipairs(handle.ghosts) do
+        if valid(entry.source) and valid(entry.ghost) then
+            local height = desiredHeight(entry.source)
+            if height ~= entry.height then
+                entry.height = height
+                pcall(function() entry.ghost:SetSize({ X = 1, Y = height }) end)
+            end
+        end
+    end
+    local room = 0
+    for _, row in ipairs(handle.rows) do
+        local margin = slotSettings(row).padding
+        room = room + desiredHeight(row) + (margin and (margin.Top + margin.Bottom) or 0)
+    end
+    local squeeze = handle.squeeze
+    if valid(squeeze) then
+        local height = try(function() return squeeze.HeightOverride end)
+        if type(height) == "number" and height ~= handle.squeezed then handle.squeezeBase = height end
+        if handle.squeezeBase and (room ~= handle.room or height ~= handle.squeezed) then
+            handle.squeezed = math.max(0, handle.squeezeBase - room)
+            pcall(function() squeeze:SetHeightOverride(handle.squeezed) end)
+        end
+    end
+    if room == handle.room then return end
+    handle.room = room
+    local base = handle.padding
+    local top, bottom = base.Top + (handle.below and room or 0), base.Bottom + (handle.below and 0 or room)
+    pcall(function() handle.spaced.Slot:SetPadding({ Left = base.Left, Top = top, Right = base.Right, Bottom = bottom }) end)
+end
+
+function UI.removeLayer(handle)
+    if not handle then return end
+    if valid(handle.layer) then pcall(function() handle.layer:RemoveFromParent() end) end
+    if valid(handle.spaced) then pcall(function() handle.spaced.Slot:SetPadding(handle.padding) end) end
+    if valid(handle.squeeze) and handle.squeezeBase then pcall(function() handle.squeeze:SetHeightOverride(handle.squeezeBase) end) end
+end
+
+function UI.stackInside(owner, box, rows)
+    local content = try(function() return box:GetChildAt(0) end)
+    if not valid(content) or UI.owned[content:GetAddress()] or holdsUserWidget(content) then return nil end
+    local stack = UI.make(owner, "VerticalBox")
+    if not valid(stack) then return nil end
+    pcall(function() box:RemoveChildAt(0) end)
+    stack:AddChildToVerticalBox(content)
+    for _, row in ipairs(rows) do stack:AddChildToVerticalBox(row) end
+    box:AddChild(stack)
+    UI.own(stack)
+    return { box = box, stack = stack, content = content }
+end
+
+function UI.unstack(handle)
+    if not handle or not valid(handle.box) or not valid(handle.content) then return end
+    pcall(function() handle.stack:RemoveFromParent() end)
+    pcall(function() handle.box:AddChild(handle.content) end)
 end
 
 function UI.pressed(state, key, button)

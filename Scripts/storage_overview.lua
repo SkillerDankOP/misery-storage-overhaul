@@ -185,7 +185,7 @@ function Overview.build(hud, filterLabel, filterWidth)
 
     local bar, row = UI.panelPlate(hud, t.panel)
     if bar then
-        state.filter = UI.selector(hud, t.buttonStyle, t.plateText, filterWidth, filterLabel)
+        state.filter = UI.selector(hud, t.buttonStyle, t.plateText, filterWidth(t.plateText), filterLabel)
         UI.addCentered(row, state.filter.root)
         UI.addFill(row, UI.spacer(hud, true))
         state.summary = UI.text(hud, t.plateText, "")
@@ -240,9 +240,58 @@ local function actionButton(line, label)
     return { root = root, button = button, text = text }
 end
 
-local function renderWorker(filter)
+local function placeLines(entry)
+    local hud, inset = state.hud, state.rowFont * 0.6
+    local lines = {}
+    for _, place in ipairs(entry.record.places) do
+        local line = UI.make(hud, "HorizontalBox")
+        local label = bodyText(hud, string.format("%s  %dm  x%d", place.source.label, math.floor(place.source.container.distance + 0.5), place.amount), 0.85, 0.6)
+        pcall(function() label:SetTextOverflowPolicy(1) end)
+        local labelSlot = UI.addFill(line, label)
+        pcall(function() labelSlot:SetVerticalAlignment(2) end)
+        local open, take = actionButton(line, "OPEN"), actionButton(line, "TAKE")
+        lines[#lines + 1] = { place = place, open = open, take = take, down = {}, root = line }
+    end
+    return lines, { Left = inset * 2 + state.rowFont * 1.5, Top = 0, Right = inset * 2, Bottom = inset * 0.25 }
+end
+
+local function collapse(entry)
+    for _, line in ipairs(entry.places or {}) do
+        if valid(line.root) then pcall(function() line.root:RemoveFromParent() end) end
+    end
+    entry.places = nil
+end
+
+local function toggle(entry)
+    local id = entry.record.id
+    for _, other in ipairs(state.rows) do
+        if other.places then collapse(other) end
+    end
+    if state.expanded == id then
+        state.expanded = nil
+        return true
+    end
+    state.expanded = id
+    local index = try(function() return state.list:GetChildIndex(entry.root) end)
+    if type(index) ~= "number" or index < 0 then return false end
+    local lines, padding = placeLines(entry)
+    local widgets = {}
+    for _, line in ipairs(lines) do widgets[#widgets + 1] = line.root end
+    local slots = UI.insertAll(state.list, index + 1, widgets)
+    if not slots then return false end
+    for _, slot in ipairs(slots) do pcall(function() slot:SetPadding(padding) end) end
+    entry.places = lines
+    return true
+end
+
+local function scrollOffset()
+    return valid(state.scroll) and try(function() return state.scroll:GetScrollOffset() end) or 0
+end
+
+local function renderWorker(filter, keepScroll)
     local hud = state.hud
     local inset = state.rowFont * 0.6
+    local keep = keepScroll and scrollOffset() or 0
     local shownCategory, built, count, position = nil, 0, {}, 1
     local records = {}
     local query = (state.query or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
@@ -277,24 +326,17 @@ local function renderWorker(filter)
             UI.addCentered(row, bodyText(hud, T("x%d  in %d", record.total, #record.places), 1, 0.6))
             local rowRoot, button = UI.overlayButton(hud, state.t.buttonStyle, row)
             addLine(rowRoot, { Left = inset, Top = inset * 0.25, Right = inset * 2, Bottom = 0 })
-            local entry = { record = record, button = button, down = {} }
+            local entry = { record = record, button = button, down = {}, root = rowRoot }
             state.rows[#state.rows + 1] = entry
             if state.expanded == record.id then
-                entry.places = {}
-                for _, place in ipairs(record.places) do
-                    local line = UI.make(hud, "HorizontalBox")
-                    local label = bodyText(hud, string.format("%s  %dm  x%d", place.source.label, math.floor(place.source.container.distance + 0.5), place.amount), 0.85, 0.6)
-                    pcall(function() label:SetTextOverflowPolicy(1) end)
-                    local labelSlot = UI.addFill(line, label)
-                    pcall(function() labelSlot:SetVerticalAlignment(2) end)
-                    local open, take = actionButton(line, "OPEN"), actionButton(line, "TAKE")
-                    addLine(line, { Left = inset * 2 + state.rowFont * 1.5, Top = 0, Right = inset * 2, Bottom = inset * 0.25 })
-                    entry.places[#entry.places + 1] = { place = place, open = open, take = take, down = {} }
-                end
+                local lines, padding = placeLines(entry)
+                for _, line in ipairs(lines) do addLine(line.root, padding) end
+                entry.places = lines
             end
             built = built + 1
         end
         position = last + 1
+        if keep > 0 and valid(state.scroll) then pcall(function() state.scroll:SetScrollOffset(keep) end) end
         if position > #records then
             if built == 0 then
                 local empty = query ~= "" and "Nothing matches" or "Nothing stored here"
@@ -306,9 +348,9 @@ local function renderWorker(filter)
     end
 end
 
-function Overview.render(filter)
+function Overview.render(filter, keepScroll)
     if not valid(state.list) or not state.index then return end
-    state.worker = renderWorker(filter)
+    state.worker = renderWorker(filter, keepScroll)
 end
 
 function Overview.refresh(radius, filter)
@@ -319,7 +361,7 @@ function Overview.refresh(radius, filter)
         local done, index = indexing()
         if not done then return false end
         state.index = index
-        state.worker = renderWorker(filter)
+        state.worker = renderWorker(filter, true)
         print(string.format("[MiseryStorage] overview indexed in %.0fms (spread over frames)\n", (os.clock() - began) * 1000))
         return false
     end
@@ -368,7 +410,32 @@ end
 
 function Overview.isOpen() return state.open and valid(state.root) end
 
+function Overview.debug()
+    local items = {}
+    for index, record in ipairs(state.index and state.index.items or {}) do
+        if index > 60 then break end
+        items[#items + 1] = { id = record.id, total = record.total, places = #record.places }
+    end
+    return {
+        open = Overview.isOpen(), rows = #state.rows, expanded = state.expanded, working = state.worker ~= nil,
+        scroll = valid(state.scroll) and try(function() return state.scroll:GetScrollOffset() end) or nil,
+        children = valid(state.list) and try(function() return state.list:GetChildrenCount() end) or nil,
+        items = items,
+    }
+end
+
 function Overview.expand(id) state.expanded = id end
+
+function Overview.pressRow(id)
+    for _, entry in ipairs(state.rows) do
+        if entry.record.id == id then return toggle(entry) end
+    end
+    return false
+end
+
+function Overview.scrollTo(offset)
+    if valid(state.scroll) then pcall(function() state.scroll:SetScrollOffset(offset) end) end
+end
 
 function Overview.tidyText() return state.tidy and state.tidy.text end
 
@@ -424,8 +491,7 @@ function Overview.poll(actions)
     state.edges.listDown = false
     for _, entry in ipairs(state.rows) do
         if UI.pressed(entry.down, "row", entry.button) then
-            state.expanded = state.expanded ~= entry.record.id and entry.record.id or nil
-            actions.rerender()
+            if not toggle(entry) then actions.rerender() end
             return
         end
         if entry.down.row then state.edges.listDown = true end
