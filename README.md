@@ -1,6 +1,8 @@
 # Storage Overhaul
 Sort containers, put everything away in one click, and find any stored item from one list.
 
+*These mods are new and still in active development, so bugs can slip through. If something breaks, a comment saying what happened (with your UE4SS.log, see the [troubleshooting guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/troubleshooting.md)) helps most. Replies can take a little while, thanks for your patience.*
+
 ![](media/take.gif)
 
 ## Features
