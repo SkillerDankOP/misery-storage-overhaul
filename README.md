@@ -5,15 +5,17 @@ Sort containers, put everything away in one click, and find any stored item from
 
 ## Features
 - **Sort** any container or bag by category, name, size or weight. Partial stacks merge.
-- **Category filter** dims everything except the category you pick.
-- **Deposit** puts carried items away in your base: onto matching stacks first, then into containers with a fitting role, then into free space. A deposit range setting keeps it to the room you stand in.
-- **Storage overview** lists every item in your base with icons, totals and locations, with search. Open a container from anywhere or take an exact amount (one, half, all or a slider).
+- **Category filter** dims everything except the category you pick. Trade goods gathers the junk and trophies traders buy.
+- **Deposit** puts carried items away in your base: onto matching stacks first, then into containers with a fitting role, then into free space. It reaches your whole base by default; a deposit range setting can keep it to the room you stand in.
+- **Store one item**: right-click an item in your bags and pick STORE to put just that item or stack away the same way. Needs MISERY Mod Hub 1.7.0.
+- **Storage overview** lists every item in your base with icons, totals and locations, with search. Open a container from anywhere or take an exact amount (one, half, all or a slider). At base it opens by itself with the inventory.
+- **Kits**: save what you carry as a kit such as "Expedition" or "Farming". Pack makes your bags match it: what is not in the kit goes to base storage, and what is missing comes out of it.
 - **Container roles** such as Ammo or Medical. Tidy moves stray items to the container whose role fits, or without roles, to the container that mostly holds their kind.
 - **Container names**: Name in a container's window gives it your own name, used in its title, marker and the base overview.
 - **Markers** show a container's name or role, or what it mostly holds, above it and in its window title.
 - **Item locks**: middle-click an item in your bags to lock its cells. Deposit and Sort leave locked items alone.
 - **Crafting from storage**: recipe tooltips show how much of each material you carry and how much is in your base. Middle-click a recipe to take the materials for one more craft from base storage.
-- **Searched loot**: containers and bodies you have opened out in the world get a faint label, "Empty" or how many items are left, so you stop checking them twice. The game rebuilds those areas when you load, so the labels last until then.
+- **Searched loot**: containers and bodies you have opened out in the world get a faint label, "Empty" or how many items are left, so you stop checking them twice. Loot you have not opened yet says "Not searched". The game rebuilds those areas when you load, so the labels last until then.
 
 ![](media/lock.gif)
 
@@ -22,7 +24,7 @@ Sort containers, put everything away in one click, and find any stored item from
 
 ## Notes
 - Items move through the game's own inventory actions. Nothing is written into your save.
-- Roles, locks and settings live in %LOCALAPPDATA%\MISERY\Saved\MiseryMods.*
+- Roles, kits, locks and settings live in %LOCALAPPDATA%\MISERY\Saved\MiseryMods.*
 - For modders: other Hub mods can read nearby containers and their items; see the [modding guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/modding.md).
 - Tested in single-player. Co-op is untested.
 

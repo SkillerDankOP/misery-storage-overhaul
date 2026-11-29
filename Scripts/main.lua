@@ -8,6 +8,7 @@ local Markers = require("storage_markers")
 local Locks = require("storage_locks")
 local Crafting = require("storage_crafting")
 local Searched = require("storage_searched")
+local Kits = require("storage_kits")
 local T = require("lang")
 
 collectgarbage("generational")
@@ -31,7 +32,10 @@ local settings = Hub.settings({
     { key = "use_pockets", label = "Use own bags", type = "toggle", default = true },
     { key = "dim_opacity", label = "Filter dimming", type = "number", min = 0.05, max = 0.6, step = 0.05, default = 0.2, display = "percent" },
     { key = "base_radius", label = "Base radius (m)", type = "number", min = 10, max = 300, step = 10, default = 60 },
-    { key = "deposit_range", label = "Deposit range (m)", type = "number", min = 5, max = 300, step = 5, default = 60 },
+    {
+        key = "deposit_range", label = "Deposit range (m)", type = "number", min = 0, max = 300, step = 5, default = 0,
+        description = "0 reaches every container in the base radius",
+    },
     { key = "deposit_matching", label = "Deposit to same items", type = "toggle", default = true },
     { key = "deposit_anywhere", label = "Deposit leftovers anywhere", type = "toggle", default = true },
     {
@@ -40,6 +44,8 @@ local settings = Hub.settings({
     },
     { key = "marker_distance", label = "Marker distance (m)", type = "number", min = 2, max = 30, step = 1, default = 8 },
     { key = "searched", label = "Mark searched loot", type = "toggle", default = true },
+    { key = "unsearched", label = "Mark loot not searched yet", type = "toggle", default = true },
+    { key = "overview_at_base", label = "Open the storage list at base", type = "toggle", default = true },
 })
 
 local ROLES = { { key = "none", label = T("No role") } }
@@ -272,12 +278,12 @@ local function snapshot(snaps, entry)
     return Core.capture(entry.inventory)
 end
 
-local function depositPlan(base, snaps)
+local function depositPlan(base, snaps, keep, pick)
     local containers = {}
     local here = Core.playerLocation()
     for _, entry in ipairs(base) do
         local grid, items, occupied = snapshot(snaps, entry)
-        if grid and Core.metersBetween(entry.owner, here) <= settings.deposit_range then
+        if grid and (settings.deposit_range <= 0 or Core.metersBetween(entry.owner, here) <= settings.deposit_range) then
             containers[#containers + 1] = {
                 entry = entry, grid = grid, items = items, occupancy = copyOccupancy(occupied),
                 role = Core.roleOf(entry.key), holds = {},
@@ -291,7 +297,8 @@ local function depositPlan(base, snaps)
         local locked = Core.lockedCells(own.inventory)
         if grid then
             for _, item in ipairs(items) do
-                if item.quick < 0 and not Core.itemLocked(locked, item) then
+                if item.quick < 0 and not Core.itemLocked(locked, item) and not (keep and keep[item.id])
+                    and (not pick or pick(item, own.inventory)) then
                     item.inventory = own.inventory
                     carried[#carried + 1] = item
                 end
@@ -572,7 +579,7 @@ local function chain(factories, doneMessage)
     return function()
         if not current then
             local factory = factories[index]
-            if not factory then return "done", doneMessage end
+            if not factory then return "done", type(doneMessage) == "function" and doneMessage() or doneMessage end
             current = factory()
         end
         local status, detail = current()
@@ -700,6 +707,55 @@ local function startDeposit(text)
     end), reporter(text, "DEPOSIT"), "deposit")
 end
 
+local function ownItem(inventory, root)
+    if not valid(inventory) then return nil end
+    local address = inventory:GetAddress()
+    for _, own in ipairs(Core.ownInventories()) do
+        if own.inventory:GetAddress() == address then
+            local _, items = Core.capture(inventory)
+            for _, item in ipairs(items or {}) do
+                if item.root == root then return item end
+            end
+        end
+    end
+end
+
+local function storable(id, inventory, root)
+    local item = ownItem(inventory, root)
+    return item ~= nil and item.id == id and item.quick < 0 and not Core.itemLocked(Core.lockedCells(inventory), item)
+end
+
+local function startStore(id, inventory, root)
+    local player = Core.playerInventory()
+    if not valid(player) or not valid(inventory) then return end
+    local name = Core.displayName(id)
+    if Jobs.busy() then Hub.notify(T("Storage is busy")) return end
+    local address = inventory:GetAddress()
+    Jobs.start(scanThen(function(base, snaps)
+        local steps = depositPlan(base, snaps, nil, function(item, from)
+            return item.root == root and item.id == id and from:GetAddress() == address
+        end)
+        if #steps == 0 then return nil, "NO ROOM" end
+        log("store " .. id .. " from " .. Core.containerName(inventory) .. "@" .. root)
+        return Jobs.sequence(player, steps, {
+            onRefused = rememberRefusal,
+            doneMessage = function(stored) return stored > 0 and "STORED" or "NO ROOM" end,
+        })
+    end), function(message)
+        if message == "WORKING" then return end
+        if message == "STORED" then
+            Hub.notify(T("Stored %s", name))
+        elseif message == "NO ROOM" then
+            Hub.notify(T("No room for %s", name))
+        else
+            Hub.notify(T("Could not store %s", name))
+        end
+        if Overview.isOpen() then Overview.refresh(settings.base_radius, ui.filter) end
+    end, "store")
+end
+
+local storeAction = Hub.actions and Hub.actions.item({ id = "store", label = T("STORE"), when = storable, run = startStore })
+
 local function startTake(record, place, amount)
     local player = Core.playerInventory()
     if not valid(player) or Jobs.busy() then return end
@@ -727,6 +783,27 @@ local function stacksOf(inventory, id)
     return stacks, amount
 end
 
+local function holdsItem(snaps, entry, id)
+    local _, items = snapshot(snaps, entry)
+    for _, item in ipairs(items or {}) do
+        if item.id == id then return true end
+    end
+    return false
+end
+
+local function takeFactory(player, entry, id, want)
+    return function()
+        local still = want - Crafting.carried(id)
+        if still <= 0 or not valid(entry.inventory) then return function() return "done" end end
+        local stacks, amount = stacksOf(entry.inventory, id)
+        if amount == 0 then return function() return "done" end end
+        local steps = takePlan({ id = id }, { source = entry, stacks = stacks, amount = amount }, still)
+        local dependent = false
+        for _, step in ipairs(steps) do if step.kind == "split" then dependent = true end end
+        return Jobs.sequence(player, steps, { onRefused = not dependent and rememberRefusal or nil })
+    end
+end
+
 local function startPull(request)
     local player = Core.playerInventory()
     if not valid(player) or Jobs.busy() then return end
@@ -742,21 +819,7 @@ local function startPull(request)
             if cost.carried < target then
                 wanted = wanted + 1
                 for _, entry in ipairs(base) do
-                    local _, items = snapshot(snaps, entry)
-                    local holds = false
-                    for _, item in ipairs(items or {}) do if item.id == cost.id then holds = true end end
-                    if holds then
-                        factories[#factories + 1] = function()
-                            local still = target - Crafting.carried(cost.id)
-                            if still <= 0 or not valid(entry.inventory) then return function() return "done" end end
-                            local stacks, amount = stacksOf(entry.inventory, cost.id)
-                            if amount == 0 then return function() return "done" end end
-                            local steps = takePlan({ id = cost.id }, { source = entry, stacks = stacks, amount = amount }, still)
-                            local dependent = false
-                            for _, step in ipairs(steps) do if step.kind == "split" then dependent = true end end
-                            return Jobs.sequence(player, steps, { onRefused = not dependent and rememberRefusal or nil })
-                        end
-                    end
+                    if holdsItem(snaps, entry, cost.id) then factories[#factories + 1] = takeFactory(player, entry, cost.id, target) end
                 end
             end
         end
@@ -770,6 +833,109 @@ local function startPull(request)
             Crafting.invalidate()
         end
     end, "pull")
+end
+
+local function startPack(kit, text)
+    local player = Core.playerInventory()
+    if not valid(player) then return end
+    if Jobs.busy() then flash(text, "BUSY", "KITS", 60) return end
+    Jobs.start(scanThen(function(base, snaps)
+        local factories = {}
+        local away = depositPlan(base, snaps, kit.items)
+        if #away > 0 then factories[1] = function() return Jobs.sequence(player, away, { onRefused = rememberRefusal }) end end
+        local carried, wanted, sources = Kits.carried(), 0, 0
+        for id, want in pairs(kit.items) do
+            if (carried[id] or 0) < want then
+                wanted = wanted + 1
+                for _, entry in ipairs(base) do
+                    if holdsItem(snaps, entry, id) then
+                        factories[#factories + 1] = takeFactory(player, entry, id, want)
+                        sources = sources + 1
+                    end
+                end
+            end
+        end
+        if #factories == 0 then return nil, wanted > 0 and "NOT IN BASE" or "PACKED" end
+        log(string.format("pack %s: put away %d, take %d kinds from %d stacks", kit.name, #away, wanted, sources))
+        return chain(factories, function()
+            local _, kinds = Kits.diff(kit, Kits.carried())
+            if kinds == 0 then return "PACKED" end
+            return T("%d MISSING", kinds)
+        end)
+    end), reporter(text, "KITS"), "pack")
+end
+
+local NEW_KIT, DELETE_KIT = "\1new", "\1delete"
+
+local function askKitName(text)
+    Modal.open({
+        title = T("Save kit"),
+        text = T("Name this kit. It remembers everything in your bags now. Use a kit's name to replace it."),
+        input = { value = "", hint = T("Expedition") },
+        confirm = T("Save"), cancel = T("Cancel"),
+        onConfirm = function(name)
+            local ok, problem = Kits.save(name, Kits.carried())
+            if ok then
+                ui.lastKit = Kits.clean(name)
+                flash(text, "SAVED", "KITS", 90)
+            else
+                flash(text, problem == "full" and "FULL" or "EMPTY", "KITS", 90)
+            end
+        end,
+    })
+end
+
+local function askKitDelete(text)
+    local choices = {}
+    for _, kit in ipairs(Kits.list()) do choices[#choices + 1] = { label = kit.name, value = kit.name } end
+    if #choices == 0 then return end
+    Modal.open({
+        title = T("Delete kit"),
+        text = T("Pick the kit to delete."),
+        choices = choices,
+        confirm = T("Delete"), cancel = T("Cancel"),
+        onConfirm = function(name)
+            if Kits.remove(name) then flash(text, "DELETED", "KITS", 90) end
+        end,
+    })
+end
+
+local function askKits(text)
+    local list = Kits.list()
+    local carried = Kits.carried()
+    local choices = {}
+    for _, kit in ipairs(list) do choices[#choices + 1] = { label = kit.name, value = kit.name } end
+    if not Kits.full() then choices[#choices + 1] = { label = T("Save what I carry as a kit"), value = NEW_KIT } end
+    if #list > 0 then choices[#choices + 1] = { label = T("Delete a kit"), value = DELETE_KIT } end
+    local selected = ui.lastKit and Kits.find(ui.lastKit) and ui.lastKit or nil
+    Modal.open({
+        title = T("Kits"),
+        text = T("Pack makes your bags match a kit: items not in it go to base storage, missing items come out of it. Locked items stay put."),
+        choices = choices, value = selected,
+        format = function(value)
+            if value == NEW_KIT then return T("Save the items in your bags under a name") end
+            if value == DELETE_KIT then return T("Choose a kit to delete") end
+            local kit = Kits.find(value)
+            if not kit then return "" end
+            local _, kinds, extra = Kits.diff(kit, carried)
+            if kinds == 0 and extra == 0 then return T("You carry this kit") end
+            return T("To take: %d. To put away: %d.", kinds, extra)
+        end,
+        confirm = T("OK"), cancel = T("Close"),
+        onConfirm = function(value)
+            if value == NEW_KIT then
+                askKitName(text)
+            elseif value == DELETE_KIT then
+                askKitDelete(text)
+            else
+                local kit = Kits.find(value or "")
+                if kit then
+                    ui.lastKit = kit.name
+                    startPack(kit, text)
+                end
+            end
+        end,
+    })
 end
 
 local function tidyJob(player, steps, sortTargets)
@@ -909,6 +1075,9 @@ local function buildColumnToolbar(hud)
     local filter = UI.selector(list, style, text, labelWidth(text, FILTER_LABELS), CATEGORIES[ui.filter].label)
     UI.addCentered(row, filter.root)
     UI.addFill(row, UI.spacer(list, true))
+    local kits = UI.textButton(list, style, text, "KITS")
+    UI.addCentered(row, kits.root)
+    UI.addCentered(row, UI.spacer(list, false))
     local deposit = UI.textButton(list, style, text, "DEPOSIT")
     UI.addCentered(row, deposit.root)
     UI.addCentered(row, UI.spacer(list, false))
@@ -920,7 +1089,7 @@ local function buildColumnToolbar(hud)
     if panelPadding then pcall(function() bar.Slot:SetPadding(panelPadding) end) end
     return {
         hud = hud, list = list, root = bar, layer = layer, bar = plateMap.EquipmentTitleBorder or bar,
-        filter = filter, deposit = deposit, storage = storage, down = {},
+        filter = filter, kits = kits, deposit = deposit, storage = storage, down = {},
     }
 end
 
@@ -1067,7 +1236,35 @@ local function sync()
 end
 
 local function toggleOverview()
+    if ui.auto then ui.auto.dismissed = Overview.isOpen() end
     if Overview.isOpen() then Overview.hide() else Overview.show(settings.base_radius, ui.filter) end
+end
+
+local function stepAutoOverview(justOpened)
+    if justOpened then ui.auto = settings.overview_at_base and { decided = false } or nil end
+    local auto = ui.auto
+    local hud = auto and playerHud()
+    if not hud or not Overview.isBuiltFor(hud) then return end
+    if not auto.decided then
+        local list = Core.cachedContainers(settings.base_radius)
+        if not list then
+            auto.scan = auto.scan or Core.scanner(settings.base_radius)
+            if not auto.scan.here then ui.auto = nil return end
+            if not auto.scan.step(SCAN_PER_FRAME) then return end
+            Core.remember(auto.scan.list, settings.base_radius)
+            list = auto.scan.list
+        end
+        auto.decided, auto.scan = true, nil
+        if #list == 0 then ui.auto = nil return end
+    end
+    local containers = next(ui.windows) ~= nil
+    if containers then
+        if auto.shown and Overview.isOpen() then Overview.hide() end
+        auto.shown = false
+    elseif not auto.dismissed and not Overview.isOpen() then
+        Overview.show(settings.base_radius, ui.filter)
+        auto.shown = true
+    end
 end
 
 local function hovered(widget)
@@ -1152,8 +1349,10 @@ local function pollControls()
     if column and valid(column.list) and attended(column, column.bar) then
         if UI.pressed(column.down, "fb", column.filter.back.button) then setFilter(ui.filter - 1) end
         if UI.pressed(column.down, "fn", column.filter.next.button) then setFilter(ui.filter + 1) end
+        if UI.pressed(column.down, "kits", column.kits.button) then askKits(column.kits.text) end
         if UI.pressed(column.down, "deposit", column.deposit.button) then startDeposit(column.deposit.text) end
         if UI.pressed(column.down, "storage", column.storage.button) then toggleOverview() end
+        UI.hoverText(column.kits.button, column.kits.text)
         UI.hoverText(column.deposit.button, column.deposit.text)
         UI.hoverText(column.storage.button, column.storage.text)
         UI.hoverArrow(column.filter.back) UI.hoverArrow(column.filter.next)
@@ -1212,8 +1411,10 @@ local function tick()
         Searched.step(settings, open)
         mark("searched")
     end
+    local justOpened = open and not ui.wasOpen
     ui.wasOpen = open
     if not open then
+        ui.auto = nil
         if ui.filter ~= 1 then setFilter(1) end
         if Overview.isOpen() then Overview.hide() end
         if Modal.isOpen() then Modal.close() end
@@ -1229,6 +1430,8 @@ local function tick()
     mark("crafting")
     pollControls()
     mark("poll")
+    stepAutoOverview(justOpened)
+    mark("auto")
     if not ui.applied or ui.filter ~= 1 then applyFilter() mark("filter") end
     reportSlow(start)
 end
@@ -1250,6 +1453,19 @@ local function pollCommand()
         if ui.column then startDeposit(ui.column.deposit.text) end
     elseif verb == "storage" then
         toggleOverview()
+    elseif verb == "kits" then
+        if ui.column then askKits(ui.column.kits.text) end
+    elseif verb == "kitsave" then
+        log("kitsave " .. tostring(Kits.save(argument, Kits.carried())))
+    elseif verb == "kitpack" then
+        local kit = Kits.find(argument)
+        if kit and ui.column then startPack(kit, ui.column.kits.text) else log("command kitpack: no kit or toolbar") end
+    elseif verb == "kitdelete" then
+        log("kitdelete " .. tostring(Kits.remove(argument)))
+    elseif verb == "confirm" then
+        Modal.confirm()
+    elseif verb == "choose" then
+        Modal.choose(argument)
     elseif verb == "tidy" then
         local text = Overview.tidyText()
         if text then startTidy(text, argument == "now", argument == "contents") end
@@ -1303,6 +1519,8 @@ local function pollCommand()
         if not Crafting.annotateAt(tonumber(argument) or 1) then log("command annotate: no listing") end
     elseif verb == "search" then
         Overview.setQuery(argument)
+    elseif verb == "menustore" then
+        log("menustore " .. tostring(storeAction ~= nil and storeAction.press()))
     elseif verb == "cancel" then
         Modal.close()
     elseif verb == "lock" then
@@ -1384,7 +1602,8 @@ local function debugState()
     end
     return {
         markers = Markers.debug(), searched = Searched.debug(), toolbars = windows, locks = locks, slot = Core.saveSlot(),
-        overview = Overview.debug(), filter = ui.filter,
+        overview = Overview.debug(), filter = ui.filter, kits = #Kits.list(), carried = Kits.carried(),
+        actions = Hub.actions and Hub.actions.debug(),
     }
 end
 

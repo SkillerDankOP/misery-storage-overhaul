@@ -33,6 +33,7 @@ Core.CATEGORIES = {
     { key = "medical", label = "Medical", prefixes = { "Consumable" } },
     { key = "food", label = "Food & drink", prefixes = { "Food", "Drink", "Plant" } },
     { key = "resources", label = "Resources", prefixes = { "Resource" } },
+    { key = "trade", label = "Trade goods" },
     { key = "building", label = "Building", prefixes = { "BuildPart" } },
     { key = "artifacts", label = "Artifacts", prefixes = { "Artifact" } },
     { key = "other", label = "Other" },
@@ -40,9 +41,10 @@ Core.CATEGORIES = {
 local T = require("lang")
 for _, category in ipairs(Core.CATEGORIES) do category.label = T(category.label) end
 Core.MIXED = T("Mixed")
-local PREFIX_CATEGORY = {}
+local PREFIX_CATEGORY, TRADE_INDEX = {}, nil
 for index, category in ipairs(Core.CATEGORIES) do
     for _, prefix in ipairs(category.prefixes or {}) do PREFIX_CATEGORY[prefix] = index end
+    if category.key == "trade" then TRADE_INDEX = index end
 end
 
 local EXCLUDED_OWNERS = { BP_DungeonDoor_C = true }
@@ -73,13 +75,53 @@ function Core.className(object)
     return valid(class) and (try(function() return class:GetFName():ToString() end) or "") or ""
 end
 
-function Core.categoryOf(id)
-    local prefix = id:match("^([^_]+)_")
-    return PREFIX_CATEGORY[prefix or ""] or #Core.CATEGORIES
-end
-
 local catalog = {}
 local loading = nil
+local TRADE_FROM = { resources = true, building = true, other = true }
+local SOLD_WORDS = { "sold to", "продать" }
+
+function Core.categoryOf(id)
+    local prefix = id:match("^([^_]+)_")
+    local index = PREFIX_CATEGORY[prefix or ""] or #Core.CATEGORIES
+    if catalog.trade and catalog.trade[id] and TRADE_FROM[Core.CATEGORIES[index].key] then return TRADE_INDEX end
+    return index
+end
+
+local function detailKeys(instance)
+    local keys = {}
+    pcall(function()
+        instance:GetClass():ForEachProperty(function(property)
+            if property:GetFName():ToString() ~= "CachedItemDetails" then return end
+            property:GetInner():GetStruct():ForEachProperty(function(field)
+                local name = field:GetFName():ToString()
+                if name:find("^VendorDetails_") then
+                    keys.vendor = name
+                    field:GetStruct():ForEachProperty(function(inner)
+                        local innerName = inner:GetFName():ToString()
+                        if innerName:find("^SellPrice_") then keys.sell = innerName end
+                        if innerName:find("^BuyPrice_") then keys.buy = innerName end
+                    end)
+                elseif name:find("^Description_") then
+                    keys.description = name
+                end
+            end)
+        end)
+    end)
+    return keys
+end
+
+local function tradeGood(row, keys)
+    if keys.vendor and keys.sell and keys.buy then
+        local sell = try(function() return row[keys.vendor][keys.sell] end) or 0
+        local buy = try(function() return row[keys.vendor][keys.buy] end) or 0
+        if sell > 0 and buy == 0 then return true end
+    end
+    local text = keys.description and (try(function() return row[keys.description]:ToString() end) or ""):lower() or ""
+    for _, word in ipairs(SOLD_WORDS) do
+        if text:find(word, 1, true) then return true end
+    end
+    return false
+end
 
 local function startCatalog()
     local instance = FindFirstOf("BP_SGKGameInstance_C")
@@ -90,7 +132,10 @@ local function startCatalog()
             pending[#pending + 1] = { key:get():ToString(), value:get() + 1 }
         end)
     end)
-    loading = { details = instance.CachedItemDetails, pending = pending, position = 1, names = {}, weights = {}, stacks = {}, icons = {} }
+    loading = {
+        details = instance.CachedItemDetails, pending = pending, position = 1, names = {}, weights = {}, stacks = {}, icons = {}, trade = {},
+        keys = detailKeys(instance),
+    }
     return true
 end
 
@@ -108,11 +153,13 @@ function Core.warmCatalog(budget)
             local stacking = try(function() return row[Key.allowStacking] end)
             work.stacks[id] = stacking == false and 1 or (try(function() return row[Key.maxStack] end) or 1)
             work.icons[id] = try(function() return row[Key.uiDetails][Key.quickIcon] end)
+            if tradeGood(row, work.keys) then work.trade[id] = true end
         end
     end
     work.position = last + 1
     if work.position <= #work.pending then return false end
     catalog.names, catalog.weights, catalog.stacks, catalog.icons = work.names, work.weights, work.stacks, work.icons
+    catalog.trade = work.trade
     loading = nil
     return true
 end

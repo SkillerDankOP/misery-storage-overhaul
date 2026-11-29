@@ -8,6 +8,7 @@ local valid, try = Core.valid, Core.try
 local STORAGE_CLASS = "/Game/SurvivalGameKitV2/Blueprints/BuildParts/BP_MasterStorageBuildPart.BP_MasterStorageBuildPart_C"
 local GENERATED = "/WorldGeneration/"
 local SCAN_PER_STEP, RESCAN_SECONDS, REFRESH_SECONDS, CREATES_PER_STEP, OPACITY, DISCOVERY_MARGIN = 40, 5, 3, 1, 0.6, 1500
+local UNSEARCHED_OPACITY = 0.4
 
 local state = { slot = nil, keys = {}, opened = {}, scan = nil, scannedAt = -100, list = {}, active = {} }
 
@@ -47,7 +48,31 @@ local function record()
     if changed then state.scannedAt = -100 end
 end
 
-local function scanner(here, reach)
+local spawnKey
+
+local function lootable(inventory)
+    if spawnKey == nil then
+        spawnKey = false
+        pcall(function()
+            local class = inventory:GetClass()
+            while valid(class) and not spawnKey do
+                class:ForEachProperty(function(property)
+                    if property:GetFName():ToString() == "RandomItemSpawning" then
+                        property:GetStruct():ForEachProperty(function(field)
+                            local name = field:GetFName():ToString()
+                            if name:find("^SpawnRandomItems_") then spawnKey = name end
+                        end)
+                    end
+                end)
+                class = class:GetSuperStruct()
+            end
+        end)
+    end
+    if spawnKey and try(function() return inventory.RandomItemSpawning[spawnKey] end) == true then return true end
+    return (try(function() return inventory.ItemCount end) or 0) > 0
+end
+
+local function scanner(here, reach, unsearched)
     local candidates, position, list = FindAllOf("BP_MasterInventory_C") or {}, 1, {}
     return function()
         local last = math.min(#candidates, position + SCAN_PER_STEP - 1)
@@ -58,7 +83,9 @@ local function scanner(here, reach)
                 local spot = valid(owner) and try(function() return owner:K2_GetActorLocation() end)
                 if spot and (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach and lootOwner(inventory) then
                     local key = Core.containerKey(owner)
-                    if key and state.keys[key] then list[#list + 1] = { inventory = inventory, owner = owner, key = key, spot = spot } end
+                    if key and (state.keys[key] or (unsearched and lootable(inventory))) then
+                        list[#list + 1] = { inventory = inventory, owner = owner, key = key, spot = spot, unsearched = not state.keys[key] }
+                    end
                 end
             end
         end
@@ -69,6 +96,7 @@ local function scanner(here, reach)
 end
 
 local function labelFor(entry)
+    if entry.unsearched then return T("Not searched"), nil end
     local _, items = Core.capture(entry.inventory)
     if not items or #items == 0 then return T("Empty"), nil end
     local best, size = nil, 0
@@ -109,7 +137,8 @@ function Searched.step(settings, menuOpen)
         return
     end
     load()
-    if next(state.keys) == nil then return end
+    local unsearched = settings.unsearched == true
+    if next(state.keys) == nil and not unsearched then return end
     local player = Core.playerInventory()
     local pawn = player and try(function() return player.SGKCharacter end)
     local here = valid(pawn) and try(function() return pawn:K2_GetActorLocation() end)
@@ -120,7 +149,7 @@ function Searched.step(settings, menuOpen)
         return
     end
     if os.clock() - state.scannedAt > RESCAN_SECONDS then
-        state.scan = scanner(here, settings.marker_distance * 100 + DISCOVERY_MARGIN)
+        state.scan = scanner(here, settings.marker_distance * 100 + DISCOVERY_MARGIN, unsearched)
         return
     end
     local reach = settings.marker_distance * 100
@@ -134,10 +163,11 @@ function Searched.step(settings, menuOpen)
             if not marker and created < CREATES_PER_STEP then
                 marker = Markers.create(entry)
                 created = created + 1
-                if marker then
-                    pcall(function() marker.widget:SetRenderOpacity(OPACITY) end)
-                    state.active[entry.key] = marker
-                end
+                if marker then state.active[entry.key] = marker end
+            end
+            if marker and marker.unsearched ~= entry.unsearched then
+                marker.unsearched, marker.at = entry.unsearched, nil
+                pcall(function() marker.widget:SetRenderOpacity(entry.unsearched and UNSEARCHED_OPACITY or OPACITY) end)
             end
             if marker and (not marker.at or os.clock() - marker.at > REFRESH_SECONDS) then
                 marker.at = os.clock()
