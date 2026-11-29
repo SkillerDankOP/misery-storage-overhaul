@@ -1257,7 +1257,8 @@ local function stepAutoOverview(justOpened)
         auto.decided, auto.scan = true, nil
         if #list == 0 then ui.auto = nil return end
     end
-    local containers = next(ui.windows) ~= nil
+    local screen = Hub.layout and Hub.layout.screen and Hub.layout.screen()
+    local containers = next(ui.windows) ~= nil or (screen and screen.container) == true
     if containers then
         if auto.shown and Overview.isOpen() then Overview.hide() end
         auto.shown = false
@@ -1406,7 +1407,7 @@ local function tick()
         return
     end
     ui.markerFrame = (ui.markerFrame or 0) + 1
-    if ui.markerFrame % 10 == 0 or open ~= ui.wasOpen then Markers.step(settings, open) mark("markers") end
+    if ui.markerFrame % 10 == 0 or open ~= ui.wasOpen or (not open and Markers.busy()) then Markers.step(settings, open) mark("markers") end
     if ui.markerFrame % 5 == 2 or open ~= ui.wasOpen then
         Searched.step(settings, open)
         mark("searched")

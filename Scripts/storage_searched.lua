@@ -49,8 +49,16 @@ local function record()
 end
 
 local spawnKey
+local LOOT_CLASSES = {
+    BP_Buffet_World_C = true, BP_CabinetWorld_C = true, BP_CarMaster_C = true, BP_CuboardWorld_C = true,
+    BP_DeadBodyCivil_C = true, BP_DeadBodyMil_C = true, BP_FridgeWorld_C = true, BP_NightStandWorld_C = true,
+    BP_SafeWrold_C = true, BP_ScafWorld_C = true, BP_StashStart_C = true, BP_Tent_Start_C = true,
+    BP_WordrobeWorld_C = true, BP_GarbageWorld_C = true,
+}
+local FURNITURE_SLOTS = 4
 
-local function lootable(inventory)
+local function lootable(inventory, owner)
+    local class = Core.className(owner)
     if spawnKey == nil then
         spawnKey = false
         pcall(function()
@@ -68,7 +76,12 @@ local function lootable(inventory)
             end
         end)
     end
-    if spawnKey and try(function() return inventory.RandomItemSpawning[spawnKey] end) == true then return true end
+    if LOOT_CLASSES[class] then return true end
+    if spawnKey and try(function() return inventory.RandomItemSpawning[spawnKey] end) == true then
+        LOOT_CLASSES[class] = true
+        return true
+    end
+    if (try(function() return inventory.Inventory:GetArrayNum() end) or 0) > FURNITURE_SLOTS then return true end
     return (try(function() return inventory.ItemCount end) or 0) > 0
 end
 
@@ -81,9 +94,10 @@ local function scanner(here, reach, unsearched)
             if valid(inventory) and Core.className(inventory) == "BP_MasterInventory_C" then
                 local owner = try(function() return inventory:GetOwner() end)
                 local spot = valid(owner) and try(function() return owner:K2_GetActorLocation() end)
-                if spot and (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach and lootOwner(inventory) then
+                local inReach = spot and (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach
+                if inReach and lootOwner(inventory) then
                     local key = Core.containerKey(owner)
-                    if key and (state.keys[key] or (unsearched and lootable(inventory))) then
+                    if key and (state.keys[key] or (unsearched and lootable(inventory, owner))) then
                         list[#list + 1] = { inventory = inventory, owner = owner, key = key, spot = spot, unsearched = not state.keys[key] }
                     end
                 end
@@ -144,7 +158,12 @@ function Searched.step(settings, menuOpen)
     local here = valid(pawn) and try(function() return pawn:K2_GetActorLocation() end)
     if not here then return end
     if state.scan then
-        local list = state.scan()
+        local ok, list = pcall(state.scan)
+        if not ok then
+            if not state.scanFailed then print("[MiseryStorage] searched scan failed: " .. tostring(list) .. "\n") end
+            state.scan, state.scanFailed, state.scannedAt = nil, true, os.clock()
+            return
+        end
         if list then state.list, state.scan, state.scannedAt = list, nil, os.clock() end
         return
     end
