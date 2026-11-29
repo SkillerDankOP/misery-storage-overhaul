@@ -1,7 +1,9 @@
-# Storage Overhaul
+![](media/banner-1cfb0f2209.png)
+![](media/badges-en-b5b96389ce.png)
+
 Sort containers, put everything away in one click, and find any stored item from one list.
 
-*These mods are new and still in active development, so bugs can slip through. If something breaks, a comment saying what happened (with your UE4SS.log, see the [troubleshooting guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/troubleshooting.md)) helps most. Replies can take a little while, thanks for your patience.*
+> **Still in active development.** These mods are new, so bugs can slip through. If something breaks, a comment saying what happened (with your UE4SS.log, see the [troubleshooting guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/troubleshooting.md)) helps most. Replies can take a little while, thanks for your patience.
 
 ![](media/take.gif)
 
@@ -9,8 +11,10 @@ Sort containers, put everything away in one click, and find any stored item from
 - **Sort** any container or bag by category, name, size or weight. Partial stacks merge.
 - **Category filter** dims everything except the category you pick. Trade goods gathers the junk and trophies traders buy.
 - **Deposit** puts carried items away in your base: onto matching stacks first, then into containers with a fitting role, then into free space. It reaches your whole base by default; a deposit range setting can keep it to the room you stand in.
+![](media/deposit.gif)
 - **Store one item**: right-click an item in your bags and pick STORE to put just that item or stack away the same way. Needs MISERY Mod Hub 1.7.0.
 - **Storage overview** lists every item in your base with icons, totals and locations, with search. Open a container from anywhere or take an exact amount (one, half, all or a slider). At base it opens by itself with the inventory.
+![](media/overview.gif)
 - **Kits**: save what you carry as a kit such as "Expedition" or "Farming". Pack makes your bags match it: what is not in the kit goes to base storage, and what is missing comes out of it.
 - **Container roles** such as Ammo or Medical. Tidy moves stray items to the container whose role fits, or without roles, to the container that mostly holds their kind.
 - **Container names**: Name in a container's window gives it your own name, used in its title, marker and the base overview.
@@ -30,8 +34,18 @@ Sort containers, put everything away in one click, and find any stored item from
 - For modders: other Hub mods can read nearby containers and their items; see the [modding guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/modding.md).
 - Tested in single-player. Co-op is untested.
 
+## More Hub mods
+- [UI Scale and Fonts](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015899)
+- [Placement Grid](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015938)
+- [Survival Info: Base Board, Alerts, Crops, Fuel](https://steamcommunity.com/sharedfiles/filedetails/?id=3847287835)
+- [Map and Compass: Large Map, Mini-map, Markers](https://steamcommunity.com/sharedfiles/filedetails/?id=3847362725)
+- [Chronicle: Run Journal and Survival Stats](https://steamcommunity.com/sharedfiles/filedetails/?id=3847981590)
+
 ## Source and issues
 [github.com/SkillerDankOP/misery-storage-overhaul](https://github.com/SkillerDankOP/misery-storage-overhaul)
 
 ## Steam Workshop
 [Storage Overhaul: Sort, Deposit, Base Overview](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015855)
+
+## Nexus Mods
+[Storage Overhaul: Sort, Deposit, Base Overview](https://www.nexusmods.com/misery/mods/93)
