@@ -271,11 +271,7 @@ function Core.totalOf(inventory, id)
     return total
 end
 
-function Core.playerInventory()
-    for _, inventory in ipairs(FindAllOf("BP_PlayerInventory_C") or {}) do
-        if isInstance(inventory) then return inventory end
-    end
-end
+Core.playerInventory = Hub.player
 
 function Core.ownInventories()
     local list, seen = {}, {}
@@ -402,9 +398,8 @@ function Core.dataPath(name)
 end
 
 local function saveSlot()
-    local system = FindFirstOf("BP_SaveSystem_C")
-    local slot = valid(system) and try(function() return system.SlotName:ToString() end)
-    return (slot and slot ~= "") and slot:gsub("[^%w_%-]", "_") or "default"
+    local slot = Hub.slot()
+    return slot and (slot:gsub("[^%w_%-]", "_")) or "default"
 end
 
 Core.saveSlot = saveSlot
@@ -416,13 +411,9 @@ function Core.canSee(owner)
 end
 
 function Core.loadedWorld()
-    for _, system in ipairs(FindAllOf("BP_SaveSystem_C") or {}) do
-        if isInstance(system) then
-            local done = try(function() return system.FirstLoadDone end) == true
-            return system:GetAddress() .. (done and ":loaded" or ":loading")
-        end
-    end
-    return "none"
+    local slot, player = Hub.slot(), Hub.player()
+    if not slot or not player then return "none" end
+    return player:GetAddress() .. ":" .. slot
 end
 
 local function keyedStore(prefix)
