@@ -236,6 +236,24 @@ local function refusalKey(kind, id, inventory) return kind .. "|" .. id .. "|" .
 local function rememberRefusal(step) refused[refusalKey(step.kind, step.id, step.to)] = true end
 local function isRefused(kind, id, inventory) return refused[refusalKey(kind, id, inventory)] == true end
 
+local function topUp(steps, item, from, targets, onTouch)
+    local limit = Core.maxStack(item.id)
+    if limit <= 1 then return false end
+    for _, target in ipairs(targets) do
+        for _, stack in ipairs(target.items) do
+            if item.amount <= 0 then return true end
+            local room = limit - stack.amount
+            if stack ~= item and stack.id == item.id and room > 0 and not isRefused("stack", item.id, target.entry.inventory) then
+                steps[#steps + 1] = { kind = "stack", from = from, fromRoot = item.root, to = target.entry.inventory, toRoot = stack.root, rotated = stack.rotated, id = item.id }
+                local moved = math.min(room, item.amount)
+                stack.amount, item.amount = stack.amount + moved, item.amount - moved
+                if onTouch then onTouch(target) end
+            end
+        end
+    end
+    return item.amount <= 0
+end
+
 local CAPTURES_PER_FRAME, SCAN_PER_FRAME = 12, 100
 
 local function scanThen(build)
@@ -312,24 +330,8 @@ local function depositPlan(base, snaps, keep, pick)
     end)
     local steps, counter = {}, 0
     for _, item in ipairs(carried) do
-        local done = false
-        local limit = Core.maxStack(item.id)
-        if limit > 1 then
-            for _, container in ipairs(containers) do
-                for _, stack in ipairs(container.items) do
-                    if not done and stack.id == item.id and stack.amount + item.amount <= limit
-                        and not isRefused("stack", item.id, container.entry.inventory) then
-                        steps[#steps + 1] = {
-                            kind = "stack", from = item.inventory, fromRoot = item.root, to = container.entry.inventory,
-                            toRoot = stack.root, rotated = stack.rotated, id = item.id,
-                        }
-                        stack.amount = stack.amount + item.amount
-                        done = true
-                    end
-                end
-                if done then break end
-            end
-        end
+        local first = #steps + 1
+        local done = topUp(steps, item, item.inventory, containers)
         if not done then
             local roleKey = CATEGORIES[item.category].key
             local candidates = {}
@@ -365,6 +367,8 @@ local function depositPlan(base, snaps, keep, pick)
                 end
             end
         end
+        item.partial = not done
+        for index = first, #steps do steps[index].unit = item end
     end
     return steps, #carried
 end
@@ -492,6 +496,43 @@ local function guessedRole(items)
     return "none"
 end
 
+local function consolidationHomes(byRole)
+    local homes = {}
+    for role, list in pairs(byRole) do
+        if #list > 1 then
+            local best = {}
+            for _, container in ipairs(list) do
+                local totals = {}
+                for _, item in ipairs(container.items) do
+                    if CATEGORIES[item.category].key == role then totals[item.id] = (totals[item.id] or 0) + item.amount end
+                end
+                for id, total in pairs(totals) do
+                    if not best[id] or total > best[id].total then best[id] = { container = container, total = total } end
+                end
+            end
+            homes[role] = {}
+            for id, found in pairs(best) do homes[role][id] = found.container end
+        end
+    end
+    return homes
+end
+
+local function needsSort(container)
+    local items = unlocked(container.entry.inventory, container.items)
+    if #items < 2 then return false end
+    if settings.merge_stacks and mergePair(items, {}) then return true end
+    local grid = { columns = container.grid.columns, size = container.grid.size, region = container.grid.region, blocked = {} }
+    for index in pairs(container.grid.blocked) do grid.blocked[index] = true end
+    Core.blockLocked(grid, container.entry.inventory)
+    local targets = Plan.layout(grid, ordered(items, settings.sort_mode)) or Plan.layout(grid, bySize(items))
+    if not targets then return false end
+    for _, item in ipairs(items) do
+        local target = targets[item.key]
+        if target.root ~= item.root or target.rotated ~= item.rotated then return true end
+    end
+    return false
+end
+
 local function tidyPlan(base, snaps, byContents)
     local containers, byRole = {}, {}
     for _, entry in ipairs(base) do
@@ -508,60 +549,68 @@ local function tidyPlan(base, snaps, byContents)
         end
     end
     if next(byRole) == nil then return nil, "NO ROLES" end
+    local function nearer(a, b) return a.entry.distance < b.entry.distance end
     table.sort(containers, function(a, b)
         local aRole, bRole = a.role ~= "none", b.role ~= "none"
         if aRole ~= bRole then return aRole end
-        return a.entry.distance < b.entry.distance
+        return nearer(a, b)
     end)
+    local general = {}
+    for _, container in ipairs(containers) do
+        if container.role == "none" then general[#general + 1] = container end
+    end
+    for _, list in pairs(byRole) do table.sort(list, nearer) end
+    local homes = consolidationHomes(byRole)
     local steps, touched, counter = {}, {}, 0
+    local function touch(container) touched[container] = true end
+    local function moveItem(source, item, targets)
+        if topUp(steps, item, source.entry.inventory, targets, touch) then return true end
+        for _, target in ipairs(targets) do
+            local root, rotated, cells
+            if not isRefused("place", item.id, target.entry.inventory) then
+                root, rotated, cells = Plan.findFree(target.grid, target.occupancy, item)
+            end
+            if root then
+                counter = counter + 1
+                markCells(target.occupancy, cells, "tidy" .. counter)
+                target.items[#target.items + 1] = { id = item.id, amount = item.amount, root = root, rotated = rotated, category = item.category, planned = true }
+                steps[#steps + 1] = { kind = "place", from = source.entry.inventory, fromRoot = item.root, to = target.entry.inventory, toRoot = root, rotated = rotated, id = item.id }
+                touch(target)
+                return true
+            end
+        end
+        return false
+    end
     for _, source in ipairs(containers) do
         for _, item in ipairs(source.items) do
-            local roleKey = CATEGORIES[item.category].key
-            local targets = byRole[roleKey]
-            if targets and source.role ~= roleKey then
-                local done = false
-                local limit = Core.maxStack(item.id)
-                if limit > 1 then
-                    for _, target in ipairs(targets) do
-                        for _, stack in ipairs(target.items) do
-                            if not done and stack.id == item.id and stack.amount + item.amount <= limit
-                                and not isRefused("stack", item.id, target.entry.inventory) then
-                                steps[#steps + 1] = { kind = "stack", from = source.entry.inventory, fromRoot = item.root, to = target.entry.inventory, toRoot = stack.root, rotated = stack.rotated, id = item.id }
-                                stack.amount = stack.amount + item.amount
-                                touched[target] = true
-                                done = true
-                            end
-                        end
-                        if done then break end
+            if not item.planned and item.amount > 0 then
+                local roleKey = CATEGORIES[item.category].key
+                local home = homes[roleKey] and homes[roleKey][item.id]
+                local targets
+                if source.role == roleKey then
+                    if home and home ~= source then targets = { home } end
+                elseif byRole[roleKey] then
+                    targets = {}
+                    if home then targets[1] = home end
+                    for _, target in ipairs(byRole[roleKey]) do
+                        if target ~= home then targets[#targets + 1] = target end
                     end
+                elseif source.role ~= "none" then
+                    targets = general
                 end
-                if not done then
-                    for _, target in ipairs(targets) do
-                        local root, rotated, cells
-                        if not isRefused("place", item.id, target.entry.inventory) then
-                            root, rotated, cells = Plan.findFree(target.grid, target.occupancy, item)
-                        end
-                        if root then
-                            counter = counter + 1
-                            markCells(target.occupancy, cells, "tidy" .. counter)
-                            target.items[#target.items + 1] = { id = item.id, amount = item.amount, root = root, rotated = rotated, category = item.category }
-                            steps[#steps + 1] = { kind = "place", from = source.entry.inventory, fromRoot = item.root, to = target.entry.inventory, toRoot = root, rotated = rotated, id = item.id }
-                            touched[target] = true
-                            done = true
-                            break
-                        end
-                    end
-                end
-                if done then
-                    removeItem(source.occupancy, item)
-                    touched[source] = true
+                if targets and #targets > 0 then
+                    local before = #steps
+                    if moveItem(source, item, targets) then removeItem(source.occupancy, item) end
+                    if #steps > before then touch(source) end
                 end
             end
         end
     end
     local sortTargets = {}
-    for container in pairs(touched) do
-        if container.role ~= "none" then sortTargets[#sortTargets + 1] = container.entry.inventory end
+    for _, container in ipairs(containers) do
+        if container.role ~= "none" and (touched[container] or needsSort(container)) then
+            sortTargets[#sortTargets + 1] = container.entry.inventory
+        end
     end
     if #steps == 0 then
         local roled, items = 0, 0
@@ -696,10 +745,19 @@ local function startDeposit(text)
         local steps, carried = depositPlan(base, snaps)
         if carried == 0 then return nil, "NOTHING" end
         if #steps == 0 then return nil, "NO ROOM" end
-        log("deposit " .. #steps .. " of " .. carried .. " carried items")
+        local last, units, failed = {}, 0, 0
+        for index, step in ipairs(steps) do
+            if not last[step.unit] and not step.unit.partial then units = units + 1 end
+            last[step.unit] = index
+        end
+        log(string.format("deposit %d of %d carried items in %d moves", units, carried, #steps))
         return Jobs.sequence(player, steps, {
-            onRefused = rememberRefusal,
-            doneMessage = function(stored)
+            onRefused = function(step)
+                rememberRefusal(step)
+                if steps[last[step.unit]] == step and not step.unit.partial then failed = failed + 1 end
+            end,
+            doneMessage = function()
+                local stored = units - failed
                 if stored == carried then return T("STORED %d", stored) end
                 return T("STORED %d/%d", stored, carried)
             end,
@@ -964,11 +1022,16 @@ local function startTidy(text, skipConfirm, byContents)
         end
         if not steps then return nil, sortTargets end
         if #steps == 0 and #sortTargets == 0 then return nil, "TIDY ALREADY" end
-        log(string.format("tidy: %d moves, %d containers to sort", #steps, #sortTargets))
+        local moved, seen = 0, {}
+        for _, step in ipairs(steps) do
+            local key = step.from:GetAddress() .. ":" .. step.fromRoot
+            if not seen[key] then seen[key], moved = true, moved + 1 end
+        end
+        log(string.format("tidy: %d items in %d moves, %d containers to sort", moved, #steps, #sortTargets))
         if skipConfirm then return tidyJob(player, steps, sortTargets) end
         local opened = Modal.open({
             title = T("Tidy"),
-            text = T("Move %d items to containers with a matching role, then sort %d containers?", #steps, #sortTargets),
+            text = T("Move %d items to where they belong, then sort %d containers?", moved, #sortTargets),
             confirm = T("Tidy"), cancel = T("Cancel"),
             onConfirm = function()
                 if Jobs.busy() then flash(text, "BUSY", "TIDY", 60) return end

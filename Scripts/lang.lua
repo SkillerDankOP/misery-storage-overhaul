@@ -65,7 +65,7 @@ return Hub.translate({
         ["Nothing stored here"] = "Здесь ничего нет",
         ["Take"] = "Взять",
         ["Tidy"] = "Убрать",
-        ["Move %d items to containers with a matching role, then sort %d containers?"] = "Переложить предметы (%d) по ролям контейнеров и отсортировать контейнеры (%d)?",
+        ["Move %d items to where they belong, then sort %d containers?"] = "Разложить предметы по местам (%d) и отсортировать контейнеры (%d)?",
         ["ONE"] = "ОДИН",
         ["HALF"] = "ПОЛОВИНА",
         ["ALL"] = "ВСЁ",
