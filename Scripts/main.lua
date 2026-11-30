@@ -1077,10 +1077,12 @@ local function buildColumnToolbar(hud)
     UI.addFill(row, UI.spacer(list, true))
     local kits = UI.textButton(list, style, text, "KITS")
     UI.addCentered(row, kits.root)
-    UI.addCentered(row, UI.spacer(list, false))
+    local kitsGap = UI.spacer(list, false)
+    UI.addCentered(row, kitsGap)
     local deposit = UI.textButton(list, style, text, "DEPOSIT")
     UI.addCentered(row, deposit.root)
-    UI.addCentered(row, UI.spacer(list, false))
+    local depositGap = UI.spacer(list, false)
+    UI.addCentered(row, depositGap)
     local storage = UI.textButton(list, style, text, "STORAGE")
     UI.addCentered(row, storage.root)
     local panelPadding = UI.structValue(try(function() return panel.Slot end), "Padding", "margin")
@@ -1090,6 +1092,7 @@ local function buildColumnToolbar(hud)
     return {
         hud = hud, list = list, root = bar, layer = layer, bar = plateMap.EquipmentTitleBorder or bar,
         filter = filter, kits = kits, deposit = deposit, storage = storage, down = {},
+        baseOnly = { kits.root, kitsGap, deposit.root, depositGap },
     }
 end
 
@@ -1240,22 +1243,50 @@ local function toggleOverview()
     if Overview.isOpen() then Overview.hide() else Overview.show(settings.base_radius, ui.filter) end
 end
 
+local VISIBLE, COLLAPSED = 0, 1
+
+local function stepBase(justOpened)
+    if justOpened then ui.base = { decided = false } end
+    local base = ui.base
+    if not base or base.decided then return end
+    local list = Core.cachedContainers(settings.base_radius)
+    if not list then
+        base.scan = base.scan or Core.scanner(settings.base_radius)
+        if not base.scan.here then
+            base.decided, base.scan = true, nil
+            return
+        end
+        if not base.scan.step(SCAN_PER_FRAME) then return end
+        Core.remember(base.scan.list, settings.base_radius)
+        list = base.scan.list
+    end
+    base.decided, base.scan = true, nil
+    ui.atBase = #list > 0
+end
+
+local function showBaseButtons()
+    local column = ui.column
+    local shown = ui.atBase ~= false
+    if not column or not valid(column.list) or column.baseShown == shown then return end
+    column.baseShown = shown
+    column.baseVisibility = column.baseVisibility or {}
+    for index, widget in ipairs(column.baseOnly) do
+        if valid(widget) then
+            column.baseVisibility[index] = column.baseVisibility[index] or try(function() return widget:GetVisibility() end) or VISIBLE
+            pcall(function() widget:SetVisibility(shown and column.baseVisibility[index] or COLLAPSED) end)
+        end
+    end
+end
+
 local function stepAutoOverview(justOpened)
-    if justOpened then ui.auto = settings.overview_at_base and { decided = false } or nil end
+    if justOpened then ui.auto = settings.overview_at_base and {} or nil end
     local auto = ui.auto
     local hud = auto and playerHud()
     if not hud or not Overview.isBuiltFor(hud) then return end
+    if not (ui.base and ui.base.decided) then return end
     if not auto.decided then
-        local list = Core.cachedContainers(settings.base_radius)
-        if not list then
-            auto.scan = auto.scan or Core.scanner(settings.base_radius)
-            if not auto.scan.here then ui.auto = nil return end
-            if not auto.scan.step(SCAN_PER_FRAME) then return end
-            Core.remember(auto.scan.list, settings.base_radius)
-            list = auto.scan.list
-        end
-        auto.decided, auto.scan = true, nil
-        if #list == 0 then ui.auto = nil return end
+        auto.decided = true
+        if not ui.atBase then ui.auto = nil return end
     end
     local screen = Hub.layout and Hub.layout.screen and Hub.layout.screen()
     local containers = next(ui.windows) ~= nil or (screen and screen.container) == true
@@ -1431,6 +1462,8 @@ local function tick()
     mark("crafting")
     pollControls()
     mark("poll")
+    stepBase(justOpened)
+    showBaseButtons()
     stepAutoOverview(justOpened)
     mark("auto")
     if not ui.applied or ui.filter ~= 1 then applyFilter() mark("filter") end
@@ -1603,7 +1636,8 @@ local function debugState()
     end
     return {
         markers = Markers.debug(), searched = Searched.debug(), toolbars = windows, locks = locks, slot = Core.saveSlot(),
-        overview = Overview.debug(), filter = ui.filter, kits = #Kits.list(), carried = Kits.carried(),
+        overview = Overview.debug(), filter = ui.filter, kits = #Kits.list(), atBase = ui.atBase,
+        baseButtons = ui.column and ui.column.baseShown, carried = Kits.carried(),
         actions = Hub.actions and Hub.actions.debug(),
     }
 end

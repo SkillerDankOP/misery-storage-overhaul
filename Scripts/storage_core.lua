@@ -324,6 +324,30 @@ function Core.containerName(inventory)
 end
 
 local STORAGE_CLASS = "/Game/SurvivalGameKitV2/Blueprints/BuildParts/BP_MasterStorageBuildPart.BP_MasterStorageBuildPart_C"
+local storageCache = nil
+
+local function isStorage(owner)
+    if not valid(storageCache) then storageCache = StaticFindObject(STORAGE_CLASS) end
+    return valid(storageCache) and valid(owner) and not EXCLUDED_OWNERS[Core.className(owner)]
+        and try(function() return owner:IsA(storageCache) end) == true
+end
+
+local function hasOwners(owner)
+    local count = try(function() return owner.Owners:GetArrayNum() end) or try(function() return #owner.Owners end) or 0
+    return count > 0
+end
+
+local function generated(owner)
+    return (try(function() return owner:GetFullName() end) or ""):find("/WorldGeneration/", 1, true) ~= nil
+end
+
+function Core.playerPlaced(owner)
+    return isStorage(owner) and not generated(owner) and hasOwners(owner)
+end
+
+function Core.worldLoot(owner)
+    return isStorage(owner) and (generated(owner) or not hasOwners(owner))
+end
 
 function Core.scanner(radiusMeters)
     local player = Core.playerInventory()
@@ -332,7 +356,6 @@ function Core.scanner(radiusMeters)
     local scan = {
         here = here, radius = radiusMeters, position = 1, list = {},
         candidates = here and (FindAllOf("BP_MasterInventory_C") or {}) or {},
-        storage = StaticFindObject(STORAGE_CLASS),
     }
     function scan.step(budget)
         local last = math.min(#scan.candidates, scan.position + budget - 1)
@@ -343,9 +366,7 @@ function Core.scanner(radiusMeters)
                 local spot = valid(owner) and location(owner)
                 if spot then
                     local distance = math.sqrt((spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2) / 100
-                    if distance <= scan.radius and not EXCLUDED_OWNERS[Core.className(owner)]
-                        and valid(scan.storage) and try(function() return owner:IsA(scan.storage) end) == true
-                        and not (try(function() return owner:GetFullName() end) or ""):find("/WorldGeneration/", 1, true) then
+                    if distance <= scan.radius and Core.playerPlaced(owner) then
                         scan.list[#scan.list + 1] = {
                             inventory = inventory, owner = owner, key = Core.containerKey(owner),
                             name = Core.containerName(inventory), distance = distance,

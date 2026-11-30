@@ -5,8 +5,6 @@ local T = require("lang")
 local Searched = {}
 local valid, try = Core.valid, Core.try
 
-local STORAGE_CLASS = "/Game/SurvivalGameKitV2/Blueprints/BuildParts/BP_MasterStorageBuildPart.BP_MasterStorageBuildPart_C"
-local GENERATED = "/WorldGeneration/"
 local SCAN_PER_STEP, RESCAN_SECONDS, REFRESH_SECONDS, CREATES_PER_STEP, OPACITY, DISCOVERY_MARGIN = 40, 5, 3, 1, 0.6, 1500
 local UNSEARCHED_OPACITY = 0.4
 
@@ -21,10 +19,7 @@ end
 
 local function lootOwner(inventory)
     local owner = valid(inventory) and try(function() return inventory:GetOwner() end)
-    if not valid(owner) then return nil end
-    local storage = StaticFindObject(STORAGE_CLASS)
-    if not valid(storage) or try(function() return owner:IsA(storage) end) ~= true then return nil end
-    if not (try(function() return owner:GetFullName() end) or ""):find(GENERATED, 1, true) then return nil end
+    if not valid(owner) or not Core.worldLoot(owner) then return nil end
     return owner
 end
 
