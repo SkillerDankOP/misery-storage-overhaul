@@ -7,15 +7,24 @@ local valid, try = Core.valid, Core.try
 local arrow
 
 UI.owned = {}
+local ownedSince, OWNED_SWEEP = 0, 256
 
 function UI.own(widget)
-    if valid(widget) then UI.owned[widget:GetAddress()] = true end
+    if not valid(widget) then return widget end
+    ownedSince = ownedSince + 1
+    if ownedSince >= OWNED_SWEEP then
+        ownedSince = 0
+        for address, owned in pairs(UI.owned) do
+            if not valid(owned) then UI.owned[address] = nil end
+        end
+    end
+    UI.owned[widget:GetAddress()] = widget
     return widget
 end
 
 local function skipOwned(extra)
     return function(node, name, kind)
-        if valid(node) and UI.owned[node:GetAddress()] then return true end
+        if valid(node) and valid(UI.owned[node:GetAddress()]) then return true end
         return extra and extra(node, name, kind) or false
     end
 end
@@ -35,6 +44,7 @@ UI.clear = MiseryUI.clear
 UI.copyStyle = MiseryUI.copyStyle
 
 function UI.panelPlate(owner, panel)
+    if not valid(panel) then return nil end
     local root = MiseryUI.treeRoot(panel)
     local header = root and MiseryUI.find(root, "SizeBox_1")
     if not header then return nil end
@@ -45,6 +55,7 @@ function UI.panelPlate(owner, panel)
 end
 
 function UI.panelHeader(owner, panel, title, count)
+    if not valid(panel) then return nil end
     local root = MiseryUI.treeRoot(panel)
     local header = root and MiseryUI.find(root, "SizeBox_1")
     if not header then return nil end
@@ -82,8 +93,10 @@ function UI.text(owner, template, label, opacity)
     local block = UI.make(owner, "TextBlock")
     if not valid(block) then return nil end
     if valid(template) then
-        pcall(function() block:SetFont(template.Font) end)
-        pcall(function() block:SetColorAndOpacity(template.ColorAndOpacity) end)
+        local font = MiseryUI.structValue(template, "Font", "font")
+        local color = MiseryUI.structValue(template, "ColorAndOpacity", "slateColor")
+        if font ~= nil then pcall(function() block:SetFont(font) end) end
+        if color ~= nil then pcall(function() block:SetColorAndOpacity(color) end) end
     end
     pcall(function() block:SetRenderOpacity(opacity or 0.7) end)
     pcall(function() block:SetText(FText(T(label))) end)
@@ -93,7 +106,8 @@ end
 function UI.button(owner, template)
     local button = UI.make(owner, "Button")
     if not valid(button) then return nil end
-    if valid(template) then pcall(function() button:SetStyle(template.WidgetStyle) end) end
+    local templateStyle = valid(template) and MiseryUI.structValue(template, "WidgetStyle", "buttonStyle")
+    if templateStyle then pcall(function() button:SetStyle(templateStyle) end) end
     local style = button.WidgetStyle
     for _, state in ipairs({ "Normal", "Hovered", "Pressed", "Disabled" }) do
         pcall(function() style[state].DrawAs = 0 end)
@@ -178,13 +192,12 @@ end
 
 local function slotSettings(child)
     local settings = {}
-    pcall(function()
-        local slot = child.Slot
-        settings.size = slot.Size
-        settings.padding = slot.Padding
-        settings.horizontal = slot.HorizontalAlignment
-        settings.vertical = slot.VerticalAlignment
-    end)
+    local slot = valid(child) and try(function() return child.Slot end)
+    if not valid(slot) then return settings end
+    settings.size = MiseryUI.structValue(slot, "Size", "childSize")
+    settings.padding = MiseryUI.structValue(slot, "Padding", "margin")
+    settings.horizontal = try(function() return slot.HorizontalAlignment end)
+    settings.vertical = try(function() return slot.VerticalAlignment end)
     return settings
 end
 
@@ -312,8 +325,8 @@ function UI.removeLayer(handle)
 end
 
 function UI.stackInside(owner, box, rows)
-    local content = try(function() return box:GetChildAt(0) end)
-    if not valid(content) or UI.owned[content:GetAddress()] or holdsUserWidget(content) then return nil end
+    local content = valid(box) and try(function() return box:GetChildAt(0) end)
+    if not valid(content) or valid(UI.owned[content:GetAddress()]) or holdsUserWidget(content) then return nil end
     local stack = UI.make(owner, "VerticalBox")
     if not valid(stack) then return nil end
     pcall(function() box:RemoveChildAt(0) end)

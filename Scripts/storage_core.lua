@@ -190,6 +190,7 @@ function Core.maxStack(id)
 end
 
 function Core.capture(inventory)
+    if not valid(inventory) then return nil, "inventory gone" end
     local columns = try(function() return inventory.InventoryDetails[Key.columns] end)
     if type(columns) ~= "number" or columns <= 0 then return nil, "unknown grid width" end
     local grid = { columns = columns, size = 0, blocked = {}, region = {} }
@@ -238,6 +239,7 @@ function Core.capture(inventory)
 end
 
 function Core.rootState(inventory, index)
+    if not valid(inventory) then return nil end
     local found
     pcall(function()
         inventory.Inventory:ForEach(function(_, wrapped)
@@ -418,9 +420,11 @@ function Core.dataPath(name)
     return Hub.dataPath(name)
 end
 
+local rawSlot, cleanSlot = nil, "default"
 local function saveSlot()
     local slot = Hub.slot()
-    return slot and (slot:gsub("[^%w_%-]", "_")) or "default"
+    if slot ~= rawSlot then rawSlot, cleanSlot = slot, slot and (slot:gsub("[^%w_%-]", "_")) or "default" end
+    return cleanSlot
 end
 
 Core.saveSlot = saveSlot
@@ -438,21 +442,16 @@ function Core.loadedWorld()
 end
 
 local function keyedStore(prefix)
-    local store = { slot = nil, values = {}, checked = -100 }
-    local function path() return Core.dataPath(prefix .. "-" .. store.slot .. ".txt") end
+    local store = { slot = nil, values = {} }
+    local function name() return prefix .. "-" .. store.slot .. ".txt" end
     function store.load()
-        if store.slot and os.clock() - store.checked < 5 then return end
-        store.checked = os.clock()
         local slot = saveSlot()
         if store.slot == slot then return end
         store.slot, store.values = slot, {}
-        local file = io.open(path(), "r")
-        if not file then return end
-        for line in file:lines() do
+        for line in (Hub.readData(name()) or ""):gmatch("[^\r\n]+") do
             local key, value = line:match("^(.-)=(.-)%s*$")
             if key and value ~= "" then store.values[key] = value end
         end
-        file:close()
     end
     function store.get(key)
         if not key then return nil end
@@ -466,11 +465,7 @@ local function keyedStore(prefix)
         local lines = {}
         for name, entry in pairs(store.values) do lines[#lines + 1] = name .. "=" .. entry end
         table.sort(lines)
-        local file = io.open(path(), "w")
-        if file then
-            file:write(table.concat(lines, "\n"), "\n")
-            file:close()
-        end
+        if not Hub.writeData(name(), table.concat(lines, "\n") .. "\n") then print("[MiseryStorage] could not write " .. name() .. "\n") end
     end
     return store
 end
@@ -541,27 +536,22 @@ function Core.setCustomName(key, name)
     names.set(key, clean ~= "" and clean or nil)
 end
 
-local locks = { slot = nil, values = {}, checked = -100, version = 0 }
+local locks = { slot = nil, values = {}, version = 0 }
 local OWN_OWNERS = { BP_SGKController_C = true, BP_GlobalInventoryManager_C = true }
 
-local function locksPath() return Core.dataPath("locks-" .. locks.slot .. ".txt") end
+local function locksName() return "locks-" .. locks.slot .. ".txt" end
 
 local function loadLocks()
-    if locks.slot and os.clock() - locks.checked < 5 then return end
-    locks.checked = os.clock()
     local slot = saveSlot()
     if locks.slot == slot then return end
     locks.slot, locks.values, locks.version = slot, {}, locks.version + 1
-    local file = io.open(locksPath(), "r")
-    if not file then return end
-    for line in file:lines() do
+    for line in (Hub.readData(locksName()) or ""):gmatch("[^\r\n]+") do
         local bag, index = line:match("^(.-)|(%d+)%s*$")
         if bag then
             locks.values[bag] = locks.values[bag] or {}
             locks.values[bag][tonumber(index)] = true
         end
     end
-    file:close()
 end
 
 local function saveLocks()
@@ -570,11 +560,7 @@ local function saveLocks()
         for index in pairs(cells) do lines[#lines + 1] = bag .. "|" .. index end
     end
     table.sort(lines)
-    local file = io.open(locksPath(), "w")
-    if file then
-        file:write(table.concat(lines, "\n"), "\n")
-        file:close()
-    end
+    if not Hub.writeData(locksName(), table.concat(lines, "\n") .. "\n") then print("[MiseryStorage] could not write " .. locksName() .. "\n") end
 end
 
 function Core.isOwn(inventory)

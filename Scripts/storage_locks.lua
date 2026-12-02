@@ -10,7 +10,7 @@ local TINT = { R = 0.85, G = 0.62, B = 0.25, A = 0.7 }
 local CLEAR = { R = 1.0, G = 1.0, B = 1.0, A = 0.0 }
 local PRUNE_SECONDS = 1.5
 
-local state = { pending = {}, tinted = {}, cells = {}, hooked = false }
+local state = { pending = {}, tinted = {}, cells = {}, applied = {}, pruned = {}, sweptAt = -100, hooked = false }
 
 function Locks.hook()
     if state.hooked then return true end
@@ -59,7 +59,7 @@ local function cellMap(grid)
             if type(index) == "number" then map[index] = cell end
         end)
     end)
-    state.cells[address] = { count = count, map = map }
+    state.cells[address] = { count = count, map = map, grid = grid }
     return map
 end
 
@@ -80,30 +80,46 @@ end
 
 local function prune(inventory, locked)
     if next(locked) == nil then return end
-    local address = inventory:GetAddress()
-    state.prunedAt = state.prunedAt or {}
-    if os.clock() - (state.prunedAt[address] or -100) < PRUNE_SECONDS then return end
-    state.prunedAt[address] = os.clock()
+    local address, slot = inventory:GetAddress(), Core.saveSlot()
+    local record = state.pruned[address]
+    if not record or record.slot ~= slot then
+        record = { at = -100, seen = {}, inventory = inventory, slot = slot }
+        state.pruned[address] = record
+    end
+    if os.clock() - record.at < PRUNE_SECONDS then return end
+    record.at = os.clock()
     local _, items = Core.capture(inventory)
     if not items then return end
     local filled = {}
     for _, item in ipairs(items) do
         for _, index in ipairs(item.cells or { item.root }) do filled[index] = true end
     end
-    state.emptySeen = state.emptySeen or {}
-    local seen, empty = state.emptySeen[address] or {}, {}
-    local now = {}
+    local empty, now = {}, {}
     for index in pairs(locked) do
         if not filled[index] then
-            if seen[index] then empty[#empty + 1] = index else now[index] = true end
+            if record.seen[index] then empty[#empty + 1] = index else now[index] = true end
         end
     end
-    state.emptySeen[address] = now
+    record.seen = now
     if #empty > 0 then Core.setLocked(inventory, empty, false) end
 end
 
+local function sweep()
+    if os.clock() - state.sweptAt < PRUNE_SECONDS then return end
+    state.sweptAt = os.clock()
+    for address, entry in pairs(state.cells) do
+        if not valid(entry.grid) then state.cells[address], state.applied[address] = nil, nil end
+    end
+    for address, image in pairs(state.tinted) do
+        if not valid(image) then state.tinted[address] = nil end
+    end
+    for address, record in pairs(state.pruned) do
+        if not valid(record.inventory) then state.pruned[address] = nil end
+    end
+end
+
 function Locks.refresh(panels)
-    state.applied = state.applied or {}
+    sweep()
     for _, entry in ipairs(panels) do
         if valid(entry.inventory) and Core.isOwn(entry.inventory) then prune(entry.inventory, Core.lockedCells(entry.inventory)) end
     end

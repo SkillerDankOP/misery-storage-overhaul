@@ -174,12 +174,16 @@ function Searched.step(settings, menuOpen)
         if near and valid(entry.owner) and valid(entry.inventory) then
             seen[entry.key] = true
             local marker = state.active[entry.key]
+            if marker and not valid(marker.component) then
+                Markers.destroy(marker)
+                state.active[entry.key], marker = nil, nil
+            end
             if not marker and created < CREATES_PER_STEP then
                 marker = Markers.create(entry)
                 created = created + 1
                 if marker then state.active[entry.key] = marker end
             end
-            if marker and marker.unsearched ~= entry.unsearched then
+            if marker and marker.unsearched ~= entry.unsearched and valid(marker.widget) then
                 marker.unsearched, marker.at = entry.unsearched, nil
                 pcall(function() marker.widget:SetRenderOpacity(entry.unsearched and UNSEARCHED_OPACITY or OPACITY) end)
             end

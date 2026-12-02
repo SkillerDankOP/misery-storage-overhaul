@@ -53,6 +53,7 @@ end
 local SCAN_PER_FRAME = 250
 
 local function indexSource(index, source)
+    if not valid(source.inventory) then return end
     local grid, list = Core.capture(source.inventory)
     if not grid then return end
     if not source.nested then source.label = Core.markedName(source.container.name, source.container.key, list) end
@@ -95,8 +96,10 @@ local function indexWorker(radius)
                 work.index.containers = work.scan.list
                 local byInventory = {}
                 for _, entry in ipairs(work.scan.list) do
-                    byInventory[entry.inventory:GetAddress()] = entry
-                    work.sources[#work.sources + 1] = { inventory = entry.inventory, container = entry, label = entry.name }
+                    if valid(entry.inventory) then
+                        byInventory[entry.inventory:GetAddress()] = entry
+                        work.sources[#work.sources + 1] = { inventory = entry.inventory, container = entry, label = entry.name }
+                    end
                 end
                 for _, nested in ipairs(FindAllOf("BP_MasterItemInventory_C") or {}) do
                     local parent = valid(nested) and try(function() return nested.ParentInventory end)
@@ -122,9 +125,12 @@ end
 
 local function templates(hud)
     local list = try(function() return hud.BP_CharacterInvList end)
-    local panel
-    for _, candidate in ipairs(FindAllOf("BP_InventoryPanel_C") or {}) do
-        if Core.isInstance(candidate) and try(function() return candidate:IsVisible() end) == true then panel = candidate break end
+    local own = Core.ownInventories()[1]
+    local panel = own and own.panel
+    if not valid(panel) then
+        for _, candidate in ipairs(FindAllOf("BP_InventoryPanel_C") or {}) do
+            if Core.isInstance(candidate) and try(function() return candidate:IsVisible() end) == true then panel = candidate break end
+        end
     end
     if not valid(list) or not valid(panel) then return nil end
     local lock = try(function() return hud.BP_CodeLockPanel end)

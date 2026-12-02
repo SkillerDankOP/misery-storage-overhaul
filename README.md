@@ -1,5 +1,5 @@
 ![](media/banner-1cfb0f2209.png)
-![](media/badges-en-7d2d5a01cc.png)
+![](media/badges-en-227ec7cb1e.png)
 
 Sort containers, put everything away in one click, and find any stored item from one list.
 

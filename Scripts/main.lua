@@ -128,9 +128,10 @@ local function mergePair(items, skip)
 end
 
 local function returnParked(target, steps, failedIndex)
+    if not valid(target) then return end
     for index = failedIndex - 1, 1, -1 do
         local step = steps[index]
-        if step.to:GetAddress() ~= target:GetAddress() then
+        if valid(step.to) and step.to:GetAddress() ~= target:GetAddress() then
             local state = Core.rootState(step.to, step.toRoot)
             if state and state.occupied and state.root == step.toRoot and state.id == step.id then
                 local grid, items, occupied = Core.capture(target)
@@ -185,6 +186,7 @@ local function sortStepper(target, player)
             if not id or mergeSteps > 200 then phase = "plan"; return "running" end
             local total = 0
             for _, item in ipairs(items) do if item.id == id then total = total + item.amount end end
+            if not valid(player) then return "failed", "player vanished" end
             pending = { id = id, from = source.root, amount = source.amount, total = total, waited = 0 }
             player:ServerMoveItem(Core.slot(target, source.root), Core.slot(target, destination.root), source.rotated, false, 0)
             return "running"
@@ -232,9 +234,9 @@ local function sortStepper(target, player)
 end
 
 local refused = {}
-local function refusalKey(kind, id, inventory) return kind .. "|" .. id .. "|" .. inventory:GetAddress() end
-local function rememberRefusal(step) refused[refusalKey(step.kind, step.id, step.to)] = true end
-local function isRefused(kind, id, inventory) return refused[refusalKey(kind, id, inventory)] == true end
+local function refusalKey(kind, id, inventory, key) return kind .. "|" .. id .. "|" .. (key or inventory:GetAddress()) end
+local function rememberRefusal(step) refused[refusalKey(step.kind, step.id, step.to, step.toKey)] = true end
+local function isRefused(kind, id, inventory, key) return refused[refusalKey(kind, id, inventory, key)] == true end
 
 local function topUp(steps, item, from, targets, onTouch)
     local limit = Core.maxStack(item.id)
@@ -243,8 +245,8 @@ local function topUp(steps, item, from, targets, onTouch)
         for _, stack in ipairs(target.items) do
             if item.amount <= 0 then return true end
             local room = limit - stack.amount
-            if stack ~= item and stack.id == item.id and room > 0 and not isRefused("stack", item.id, target.entry.inventory) then
-                steps[#steps + 1] = { kind = "stack", from = from, fromRoot = item.root, to = target.entry.inventory, toRoot = stack.root, rotated = stack.rotated, id = item.id }
+            if stack ~= item and stack.id == item.id and room > 0 and not isRefused("stack", item.id, target.entry.inventory, target.entry.key) then
+                steps[#steps + 1] = { kind = "stack", from = from, fromRoot = item.root, to = target.entry.inventory, toKey = target.entry.key, toRoot = stack.root, rotated = stack.rotated, id = item.id }
                 local moved = math.min(room, item.amount)
                 stack.amount, item.amount = stack.amount + moved, item.amount - moved
                 if onTouch then onTouch(target) end
@@ -350,7 +352,7 @@ local function depositPlan(base, snaps, keep, pick)
             end
             for _, container in ipairs(candidates) do
                 local root, rotated, cells
-                if not isRefused("place", item.id, container.entry.inventory) then
+                if not isRefused("place", item.id, container.entry.inventory, container.entry.key) then
                     root, rotated, cells = Plan.findFree(container.grid, container.occupancy, item)
                 end
                 if root then
@@ -360,7 +362,7 @@ local function depositPlan(base, snaps, keep, pick)
                     container.holds[item.id] = true
                     steps[#steps + 1] = {
                         kind = "place", from = item.inventory, fromRoot = item.root, to = container.entry.inventory,
-                        toRoot = root, rotated = rotated, id = item.id,
+                        toKey = container.entry.key, toRoot = root, rotated = rotated, id = item.id,
                     }
                     done = true
                     break
@@ -567,14 +569,14 @@ local function tidyPlan(base, snaps, byContents)
         if topUp(steps, item, source.entry.inventory, targets, touch) then return true end
         for _, target in ipairs(targets) do
             local root, rotated, cells
-            if not isRefused("place", item.id, target.entry.inventory) then
+            if not isRefused("place", item.id, target.entry.inventory, target.entry.key) then
                 root, rotated, cells = Plan.findFree(target.grid, target.occupancy, item)
             end
             if root then
                 counter = counter + 1
                 markCells(target.occupancy, cells, "tidy" .. counter)
                 target.items[#target.items + 1] = { id = item.id, amount = item.amount, root = root, rotated = rotated, category = item.category, planned = true }
-                steps[#steps + 1] = { kind = "place", from = source.entry.inventory, fromRoot = item.root, to = target.entry.inventory, toRoot = root, rotated = rotated, id = item.id }
+                steps[#steps + 1] = { kind = "place", from = source.entry.inventory, fromRoot = item.root, to = target.entry.inventory, toKey = target.entry.key, toRoot = root, rotated = rotated, id = item.id }
                 touch(target)
                 return true
             end
@@ -816,7 +818,7 @@ local storeAction = Hub.actions and Hub.actions.item({ id = "store", label = T("
 
 local function startTake(record, place, amount)
     local player = Core.playerInventory()
-    if not valid(player) or Jobs.busy() then return end
+    if not valid(player) or Jobs.busy() or not valid(place.source.inventory) then return end
     local steps, missing = takePlan(record, place, amount)
     if #steps == 0 then log("take: no room in own bags"); return end
     if missing > 0 then log(string.format("take: %d of %s will not fit", missing, record.id)) end
@@ -1114,9 +1116,12 @@ end
 
 local function buildColumnToolbar(hud)
     local list = try(function() return hud.BP_CharacterInvList end)
-    local panel
-    for _, candidate in ipairs(FindAllOf("BP_InventoryPanel_C") or {}) do
-        if isInstance(candidate) and try(function() return candidate:IsVisible() end) == true then panel = candidate break end
+    local own = Core.ownInventories()[1]
+    local panel = own and own.panel
+    if not valid(panel) then
+        for _, candidate in ipairs(FindAllOf("BP_InventoryPanel_C") or {}) do
+            if isInstance(candidate) and try(function() return candidate:IsVisible() end) == true then panel = candidate break end
+        end
     end
     if not valid(list) or not valid(panel) then return nil end
     local tree = try(function() return list.WidgetTree end)
@@ -1230,15 +1235,23 @@ local function mark(label)
     profile.marks[#profile.marks + 1] = { label, os.clock() }
 end
 
+local function dropStale(address)
+    local entry = ui.windows[address]
+    if entry and (not valid(entry.bar) or (entry.layer and not valid(entry.layer.layer)) or (entry.stack and not valid(entry.stack.stack))) then
+        ui.windows[address] = nil
+    end
+end
+
 local function sync()
     local alive, built = {}, false
     for _, window in ipairs(FindAllOf("BP_ContainerWindow_C") or {}) do
         if isInstance(window) and try(function() return window:IsVisible() end) == true then
             local address = window:GetAddress()
             alive[address] = true
-            if not ui.windows[address] then
+            dropStale(address)
+            if not ui.windows[address] and not ui.failed[address] then
                 local entry = buildWindowToolbar(window)
-                if entry then ui.windows[address] = entry; ui.applied = false end
+                if entry then ui.windows[address] = entry; ui.applied = false else ui.failed[address] = true end
                 built = true
             end
             if ui.windows[address] then markTitle(ui.windows[address]) end
@@ -1248,6 +1261,7 @@ local function sync()
     for _, found in ipairs(containerPanels()) do
         local address = found.panel:GetAddress()
         alive[address] = true
+        dropStale(address)
         if not ui.windows[address] and not ui.failed[address] then
             local entry = buildContainerToolbar(found.panel, found.inventory)
             if entry then ui.windows[address] = entry; ui.applied = false else ui.failed[address] = true end
@@ -1501,6 +1515,10 @@ local function tick()
         return
     end
     ui.markerFrame = (ui.markerFrame or 0) + 1
+    if ui.markerFrame % 30 == 0 then
+        local world = Core.loadedWorld()
+        if world ~= ui.refusedWorld then ui.refusedWorld, refused = world, {} end
+    end
     if ui.markerFrame % 10 == 0 or open ~= ui.wasOpen or (not open and Markers.busy()) then Markers.step(settings, open) mark("markers") end
     if ui.markerFrame % 5 == 2 or open ~= ui.wasOpen then
         Searched.step(settings, open)

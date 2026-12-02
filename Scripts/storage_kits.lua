@@ -5,15 +5,13 @@ local Kits = {}
 local LIMIT, NAME_LIMIT = 8, 30
 local state = { list = nil }
 
-local function path() return Core.dataPath("kits.txt") end
+local FILE = "kits.txt"
 
 local function load()
     if state.list then return state.list end
     state.list = {}
-    local file = io.open(path(), "r")
-    if not file then return state.list end
     local current
-    for line in file:lines() do
+    for line in (Hub.readData(FILE) or ""):gmatch("[^\r\n]+") do
         local name = line:match("^kit%s+(.-)%s*$")
         if name and name ~= "" then
             current = { name = name, items = {} }
@@ -23,7 +21,6 @@ local function load()
             if id then current.items[id] = (current.items[id] or 0) + tonumber(count) end
         end
     end
-    file:close()
     return state.list
 end
 
@@ -36,11 +33,7 @@ local function store()
         table.sort(ids)
         for _, id in ipairs(ids) do lines[#lines + 1] = id .. " " .. kit.items[id] end
     end
-    local file = io.open(path(), "w")
-    if not file then return false end
-    file:write(table.concat(lines, "\n"), "\n")
-    file:close()
-    return true
+    return Hub.writeData(FILE, table.concat(lines, "\n") .. "\n")
 end
 
 function Kits.list() return load() end

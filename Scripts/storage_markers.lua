@@ -102,7 +102,7 @@ local function destroy(marker)
 end
 
 local function apply(marker, label, iconId)
-    if marker.label ~= label then
+    if marker.label ~= label and valid(marker.widget) then
         marker.label = label
         for _, name in ipairs({ "TextBlock_86", "TextBlock" }) do
             local block = try(function() return marker.widget[name] end)
@@ -194,7 +194,8 @@ function Markers.step(settings, menuOpen)
         local world = Core.loadedWorld()
         if world ~= state.world then
             state.world, state.scannedAt, state.scan, state.loadedAt = world, -100, nil, os.clock()
-            state.list, state.info = {}, {}
+            state.list, state.info, state.cursor = {}, {}, nil
+            Markers.clear()
         end
     end
     local settling = os.clock() - (state.loadedAt or -100) < SETTLE_SECONDS
@@ -244,6 +245,10 @@ function Markers.step(settings, menuOpen)
             local near, ready = distance <= reach * reach, distance <= prepare * prepare
             local address = entry.owner:GetAddress()
             local existing = state.active[address]
+            if existing and not valid(existing.component) then
+                destroy(existing)
+                state.active[address], existing = nil, nil
+            end
             if existing then
                 seen[address] = true
                 if not near then
@@ -283,7 +288,7 @@ function Markers.step(settings, menuOpen)
                     end
                     if marker then
                         apply(marker, label, info.icon)
-                        if marker.assigned ~= assigned then
+                        if marker.assigned ~= assigned and valid(marker.widget) then
                             marker.assigned = assigned
                             pcall(function() marker.widget:SetRenderOpacity(assigned and 1.0 or 0.7) end)
                         end
