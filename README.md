@@ -1,5 +1,5 @@
 ![](media/banner-1cfb0f2209.png)
-![](media/badges-en-343bb5c581.png)
+![](media/badges-en-7d2d5a01cc.png)
 
 Sort containers, put everything away in one click, and find any stored item from one list.
 
@@ -30,7 +30,7 @@ Sort containers, put everything away in one click, and find any stored item from
 
 ## Notes
 - Items move through the game's own inventory actions. Nothing is written into your save.
-- Roles, kits, locks and settings live in %LOCALAPPDATA%\MISERY\Saved\MiseryMods.*
+- Roles, kits, locks and settings live in files named MiseryMods.* in %LOCALAPPDATA%\MISERY\Saved
 - For modders: other Hub mods can read nearby containers and their items; see the [modding guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/modding.md).
 - Tested in single-player. Co-op is untested.
 

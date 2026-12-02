@@ -139,16 +139,15 @@ function Crafting.invalidate()
 end
 
 local function original(widget)
-    local address = widget:GetAddress()
-    local text = state.originals[address]
-    if not text then
-        text = try(function() return widget:GetText():ToString() end) or ""
-        state.originals[address] = text
-    end
-    return text
+    local current = try(function() return widget:GetText():ToString() end) or ""
+    local record = state.originals[widget:GetAddress()]
+    if record and record.shown == current then return record.base end
+    state.originals[widget:GetAddress()] = { base = current }
+    return current
 end
 
 local function setText(widget, text)
+    state.originals[widget:GetAddress()].shown = text
     if try(function() return widget:GetText():ToString() end) ~= text then pcall(function() widget:SetText(FText(text)) end) end
 end
 
