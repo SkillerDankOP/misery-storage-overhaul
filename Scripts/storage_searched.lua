@@ -5,8 +5,8 @@ local T = require("lang")
 local Searched = {}
 local valid, try = Core.valid, Core.try
 
-local SCAN_PER_STEP, RESCAN_SECONDS, REFRESH_SECONDS, CREATES_PER_STEP, OPACITY, DISCOVERY_MARGIN = 40, 5, 3, 1, 0.6, 1500
-local UNSEARCHED_OPACITY = 0.4
+local SCAN_PER_STEP, RESCAN_SECONDS, REFRESH_SECONDS, CREATES_PER_STEP, OPACITY, DISCOVERY_MARGIN = 40, 5, 60, 1, 0.6, 1500
+local UNSEARCHED_OPACITY, SEE_SECONDS = 0.4, 0.2
 
 local state = { slot = nil, keys = {}, opened = {}, scan = nil, scannedAt = -100, list = {}, active = {} }
 
@@ -81,20 +81,18 @@ local function lootable(inventory, owner)
 end
 
 local function scanner(here, reach, unsearched)
-    local candidates, position, list = FindAllOf("BP_MasterInventory_C") or {}, 1, {}
+    local candidates, position, list = Core.allInventories(), 1, {}
     return function()
         local last = math.min(#candidates, position + SCAN_PER_STEP - 1)
         for index = position, last do
             local inventory = candidates[index]
-            if valid(inventory) and Core.className(inventory) == "BP_MasterInventory_C" then
-                local owner = try(function() return inventory:GetOwner() end)
-                local spot = valid(owner) and try(function() return owner:K2_GetActorLocation() end)
-                local inReach = spot and (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach
-                if inReach and lootOwner(inventory) then
-                    local key = Core.containerKey(owner)
-                    if key and (state.keys[key] or (unsearched and lootable(inventory, owner))) then
-                        list[#list + 1] = { inventory = inventory, owner = owner, key = key, spot = spot, unsearched = not state.keys[key] }
-                    end
+            local known = valid(inventory) and Core.known(inventory)
+            local spot = known and known.spot
+            local inReach = spot and (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach
+            if inReach and Core.classified(known, inventory).loot then
+                local owner, key = known.owner, known.key
+                if key and (state.keys[key] or (unsearched and lootable(inventory, owner))) then
+                    list[#list + 1] = { inventory = inventory, owner = owner, key = key, spot = spot, unsearched = not state.keys[key] }
                 end
             end
         end
@@ -146,6 +144,7 @@ function Searched.step(settings, menuOpen)
         return
     end
     load()
+    Core.hookContents()
     local unsearched = settings.unsearched == true
     if next(state.keys) == nil and not unsearched then return end
     local player = Core.playerInventory()
@@ -167,7 +166,7 @@ function Searched.step(settings, menuOpen)
         return
     end
     local reach = settings.marker_distance * 100
-    local created, seen = 0, {}
+    local created, refreshed, seen = 0, 0, {}
     for _, entry in ipairs(state.list) do
         local spot = entry.spot
         local near = (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach
@@ -187,11 +186,17 @@ function Searched.step(settings, menuOpen)
                 marker.unsearched, marker.at = entry.unsearched, nil
                 pcall(function() marker.widget:SetRenderOpacity(entry.unsearched and UNSEARCHED_OPACITY or OPACITY) end)
             end
-            if marker and (not marker.at or os.clock() - marker.at > REFRESH_SECONDS) then
-                marker.at = os.clock()
+            local version = marker and Core.contentVersion(entry.inventory)
+            local due = marker and (not marker.at or marker.version ~= version or os.clock() - marker.at > REFRESH_SECONDS)
+            if due and (entry.unsearched or refreshed == 0) then
+                if not entry.unsearched then refreshed = 1 end
+                marker.at, marker.version = os.clock(), version
                 Markers.apply(marker, labelFor(entry))
             end
-            if marker then setShown(marker, Core.canSee(entry.owner)) end
+            if marker and os.clock() - (marker.seenAt or -100) >= SEE_SECONDS then
+                marker.seenAt = os.clock()
+                setShown(marker, Core.canSee(entry.owner))
+            end
         end
     end
     for key, marker in pairs(state.active) do

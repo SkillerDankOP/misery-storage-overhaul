@@ -1,7 +1,7 @@
 return {
     id = "MiseryStorage",
     name = "Storage Overhaul",
-    version = "1.6.2",
+    version = "1.6.3",
     entry = "Scripts/main.lua",
     requires = { "MiseryModHub" },
     hub = "1.11.0",

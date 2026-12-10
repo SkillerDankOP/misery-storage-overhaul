@@ -11,8 +11,6 @@ local Searched = require("storage_searched")
 local Kits = require("storage_kits")
 local T = require("lang")
 
-collectgarbage("generational")
-
 local TAG = "[MiseryStorage] "
 local function log(message) print(TAG .. message .. "\n") end
 local valid, try, isInstance = Core.valid, Core.try, Core.isInstance
@@ -641,7 +639,7 @@ local function chain(factories, doneMessage)
     end
 end
 
-local ui = { windows = {}, panels = {}, failed = {}, column = nil, filter = 1, applied = false, frame = 0, flashes = {} }
+local ui = { windows = {}, panels = {}, failed = {}, building = {}, column = nil, filter = 1, applied = false, frame = 0, flashes = {} }
 
 local function flash(text, message, restore, frames)
     if not valid(text) then return end
@@ -681,7 +679,7 @@ end
 local function listIcons()
     dimming.grids, dimming.counts, dimming.icons, dimming.cursor = {}, {}, {}, 1
     for _, grid in ipairs(FindAllOf("BP_InventoryGrid_C") or {}) do
-        if isInstance(grid) and try(function() return grid:IsVisible() end) == true then
+        if Core.shown(grid) then
             dimming.grids[#dimming.grids + 1] = grid
             dimming.counts[#dimming.counts + 1] = iconCount(grid)
             pcall(function()
@@ -1063,42 +1061,60 @@ local FILTER_LABELS, ROLE_LABELS = {}, {}
 for _, category in ipairs(CATEGORIES) do FILTER_LABELS[#FILTER_LABELS + 1] = category.label end
 for _, role in ipairs(ROLES) do ROLE_LABELS[#ROLE_LABELS + 1] = role.label end
 
-local function buildWindowToolbar(window)
-    local title = try(function() return window.InventoryName end)
-    local close = try(function() return window.Button_81 end)
-    local headerWidget = try(function() return window.OverlayWidget end)
-    local column = valid(headerWidget) and try(function() return headerWidget:GetParent() end)
-    local inventory = try(function() return window.InventoryComponent end)
-    if not valid(title) or not valid(close) or not valid(column) or not valid(inventory) then return nil end
-    local bar, row = UI.windowPlate(window)
-    if not bar then return nil end
-    local filter = UI.selector(window, close, title, labelWidth(title, FILTER_LABELS), CATEGORIES[ui.filter].label)
-    UI.addCentered(row, filter.root)
-    UI.addCentered(row, UI.spacer(window, false))
-    local owner = try(function() return inventory:GetOwner() end)
-    local key = valid(owner) and Core.containerKey(owner) or nil
-    local columns = try(function() return inventory.InventoryDetails[COLUMNS_FIELD] end)
-    local narrow = type(columns) == "number" and columns <= NARROW_COLUMNS
-    local second, buttons = nil, row
-    if narrow then
-        second, buttons = UI.windowPlate(window)
-        if not second then second, buttons = nil, row end
-    end
-    local role = UI.selector(window, close, title, labelWidth(title, ROLE_LABELS), ROLES[roleIndex(Core.roleOf(key))].label)
-    UI.addCentered(buttons, role.root)
-    UI.addFill(buttons, UI.spacer(window, true))
-    local rename = UI.textButton(window, close, title, "NAME")
-    UI.addCentered(buttons, rename.root)
-    UI.addCentered(buttons, UI.spacer(window, false))
-    local sort = UI.textButton(window, close, title, "SORT")
-    UI.addCentered(buttons, sort.root)
-    local layer = UI.layerBelow(window, headerWidget, { bar, second })
-    if not layer then return nil end
-    return {
-        window = window, bar = bar, second = second, layer = layer, inventory = inventory, key = key,
-        filter = filter, role = role, rename = rename, sort = sort, down = {},
-    }
-end
+-- WHY: building a whole toolbar in one frame cost 22 to 25 ms on a container open; each stage below
+-- runs on its own frame, keeping its widgets in the build table until the last stage inserts them.
+local WINDOW_STAGES = {
+    function(b)
+        local window = b.window
+        b.title = try(function() return window.InventoryName end)
+        b.close = try(function() return window.Button_81 end)
+        b.header = try(function() return window.OverlayWidget end)
+        local column = valid(b.header) and try(function() return b.header:GetParent() end)
+        b.inventory = try(function() return window.InventoryComponent end)
+        if not valid(b.title) or not valid(b.close) or not valid(column) or not valid(b.inventory) then return false end
+    end,
+    function(b)
+        b.bar, b.row = UI.windowPlate(b.window)
+        if not b.bar then return false end
+    end,
+    function(b)
+        b.filter = UI.selector(b.window, b.close, b.title, labelWidth(b.title, FILTER_LABELS), CATEGORIES[ui.filter].label)
+        UI.addCentered(b.row, b.filter.root)
+        UI.addCentered(b.row, UI.spacer(b.window, false))
+    end,
+    function(b)
+        local owner = try(function() return b.inventory:GetOwner() end)
+        b.key = valid(owner) and Core.containerKey(owner) or nil
+        local columns = try(function() return b.inventory.InventoryDetails[COLUMNS_FIELD] end)
+        b.buttons = b.row
+        if type(columns) == "number" and columns <= NARROW_COLUMNS then
+            b.second, b.buttons = UI.windowPlate(b.window)
+            if not b.second then b.second, b.buttons = nil, b.row end
+        end
+    end,
+    function(b)
+        b.role = UI.selector(b.window, b.close, b.title, labelWidth(b.title, ROLE_LABELS), ROLES[roleIndex(Core.roleOf(b.key))].label)
+        UI.addCentered(b.buttons, b.role.root)
+        UI.addFill(b.buttons, UI.spacer(b.window, true))
+    end,
+    function(b)
+        b.rename = UI.textButton(b.window, b.close, b.title, "NAME")
+        UI.addCentered(b.buttons, b.rename.root)
+        UI.addCentered(b.buttons, UI.spacer(b.window, false))
+    end,
+    function(b)
+        b.sort = UI.textButton(b.window, b.close, b.title, "SORT")
+        UI.addCentered(b.buttons, b.sort.root)
+    end,
+    function(b)
+        local layer = UI.layerBelow(b.window, b.header, { b.bar, b.second })
+        if not layer then return false end
+        return {
+            window = b.window, bar = b.bar, second = b.second, layer = layer, inventory = b.inventory, key = b.key,
+            filter = b.filter, role = b.role, rename = b.rename, sort = b.sort, down = {},
+        }
+    end,
+}
 
 local function buildPanelSort(panel)
     local weight = try(function() return panel.WeightText end)
@@ -1120,7 +1136,7 @@ local function buildColumnToolbar(hud)
     local panel = own and own.panel
     if not valid(panel) then
         for _, candidate in ipairs(FindAllOf("BP_InventoryPanel_C") or {}) do
-            if isInstance(candidate) and try(function() return candidate:IsVisible() end) == true then panel = candidate break end
+            if Core.shown(candidate) then panel = candidate break end
         end
     end
     if not valid(list) or not valid(panel) then return nil end
@@ -1174,44 +1190,65 @@ local PLAYER_OWNERS = { BP_SGKController_C = true, BP_GlobalInventoryManager_C =
 
 local function containerPanels()
     local list = {}
-    for _, panel in ipairs(FindAllOf("BP_InventoryPanel_C") or {}) do
-        if isInstance(panel) and try(function() return panel:IsVisible() end) == true then
-            local inventory = try(function() return panel.InventoryComponent end)
-            local owner = valid(inventory) and try(function() return inventory:GetOwner() end)
-            if valid(owner) and not PLAYER_OWNERS[Core.className(owner)] then list[#list + 1] = { panel = panel, inventory = inventory } end
-        end
+    for _, shown in ipairs(Core.shownPanels()) do
+        if valid(shown.owner) and not PLAYER_OWNERS[shown.ownerClass] then list[#list + 1] = { panel = shown.panel, inventory = shown.inventory } end
     end
     return list
 end
 
-local function buildContainerToolbar(panel, inventory)
-    local title = try(function() return panel.EquipmentTitleText end)
-    local text, style = try(function() return panel.WeightText end), try(function() return panel.HideViewButton end)
-    local root = UI.treeRoot(panel)
-    local header = root and UI.find(root, "SizeBox_1")
-    local column = valid(header) and try(function() return header:GetParent() end)
-    if not valid(title) or not valid(text) or not valid(style) or not valid(column) then return nil end
-    local first, firstRow = UI.panelPlate(panel, panel)
-    local second, secondRow = UI.panelPlate(panel, panel)
-    if not first or not second then return nil end
-    local filter = UI.selector(panel, style, text, labelWidth(text, FILTER_LABELS), CATEGORIES[ui.filter].label)
-    UI.addCentered(firstRow, filter.root)
-    local owner = try(function() return inventory:GetOwner() end)
-    local key = valid(owner) and Core.containerKey(owner) or nil
-    local role = UI.selector(panel, style, text, labelWidth(text, ROLE_LABELS), ROLES[roleIndex(Core.roleOf(key))].label)
-    UI.addCentered(secondRow, role.root)
-    UI.addFill(secondRow, UI.spacer(panel, true))
-    local rename = UI.textButton(panel, style, text, "NAME")
-    UI.addCentered(secondRow, rename.root)
-    UI.addCentered(secondRow, UI.spacer(panel, false))
-    local sort = UI.textButton(panel, style, text, "SORT")
-    UI.addCentered(secondRow, sort.root)
-    local stack = UI.stackInside(panel, header, { first, second })
-    if not stack then return nil end
-    return {
-        window = panel, title = title, bar = first, second = second, stack = stack, inventory = inventory, key = key,
-        filter = filter, role = role, rename = rename, sort = sort, down = {},
-    }
+local CONTAINER_STAGES = {
+    function(b)
+        local panel = b.window
+        b.title = try(function() return panel.EquipmentTitleText end)
+        b.text, b.style = try(function() return panel.WeightText end), try(function() return panel.HideViewButton end)
+        b.header = UI.panelHeaderBox(panel)
+        local column = valid(b.header) and try(function() return b.header:GetParent() end)
+        if not valid(b.title) or not valid(b.text) or not valid(b.style) or not valid(column) then return false end
+    end,
+    function(b)
+        b.bar, b.row = UI.panelPlate(b.window, b.window)
+        if not b.bar then return false end
+    end,
+    function(b)
+        b.second, b.buttons = UI.panelPlate(b.window, b.window)
+        if not b.second then return false end
+    end,
+    function(b)
+        b.filter = UI.selector(b.window, b.style, b.text, labelWidth(b.text, FILTER_LABELS), CATEGORIES[ui.filter].label)
+        UI.addCentered(b.row, b.filter.root)
+    end,
+    function(b)
+        local owner = try(function() return b.inventory:GetOwner() end)
+        b.key = valid(owner) and Core.containerKey(owner) or nil
+        b.role = UI.selector(b.window, b.style, b.text, labelWidth(b.text, ROLE_LABELS), ROLES[roleIndex(Core.roleOf(b.key))].label)
+        UI.addCentered(b.buttons, b.role.root)
+        UI.addFill(b.buttons, UI.spacer(b.window, true))
+    end,
+    function(b)
+        b.rename = UI.textButton(b.window, b.style, b.text, "NAME")
+        UI.addCentered(b.buttons, b.rename.root)
+        UI.addCentered(b.buttons, UI.spacer(b.window, false))
+    end,
+    function(b)
+        b.sort = UI.textButton(b.window, b.style, b.text, "SORT")
+        UI.addCentered(b.buttons, b.sort.root)
+    end,
+    function(b)
+        local stack = UI.stackInside(b.window, b.header, { b.bar, b.second })
+        if not stack then return false end
+        return {
+            window = b.window, title = b.title, bar = b.bar, second = b.second, stack = stack, inventory = b.inventory, key = b.key,
+            filter = b.filter, role = b.role, rename = b.rename, sort = b.sort, down = {},
+        }
+    end,
+}
+
+local function stepBuild(build)
+    if not valid(build.window) then return false end
+    local result = build.stages[build.at](build)
+    if result == false then return false end
+    build.at = build.at + 1
+    if build.at > #build.stages then return result or false end
 end
 
 local function markTitle(entry, force)
@@ -1230,9 +1267,10 @@ local function markTitle(entry, force)
     if try(function() return title:GetText():ToString() end) ~= label then UI.setText(title, label) end
 end
 
-local profile = { marks = {}, last = 0 }
+local profile = { labels = {}, times = {}, count = 0, last = 0 }
 local function mark(label)
-    profile.marks[#profile.marks + 1] = { label, os.clock() }
+    local count = profile.count + 1
+    profile.labels[count], profile.times[count], profile.count = label, os.clock(), count
 end
 
 local function dropStale(address)
@@ -1242,17 +1280,29 @@ local function dropStale(address)
     end
 end
 
+local function advanceBuild(address, window, stages, inventory, stepped)
+    local build = ui.building[address]
+    if not build then
+        build = { window = window, stages = stages, at = 1, inventory = inventory }
+        ui.building[address] = build
+    end
+    if stepped then return end
+    local result = stepBuild(build)
+    if result == nil then return end
+    ui.building[address] = nil
+    if result then ui.windows[address] = result; ui.applied = false else ui.failed[address] = true end
+end
+
 local function sync()
-    local alive, built = {}, false
+    local alive, built, stepped = {}, false, false
     for _, window in ipairs(FindAllOf("BP_ContainerWindow_C") or {}) do
-        if isInstance(window) and try(function() return window:IsVisible() end) == true then
+        if Core.shown(window) then
             local address = window:GetAddress()
             alive[address] = true
             dropStale(address)
             if not ui.windows[address] and not ui.failed[address] then
-                local entry = buildWindowToolbar(window)
-                if entry then ui.windows[address] = entry; ui.applied = false else ui.failed[address] = true end
-                built = true
+                advanceBuild(address, window, WINDOW_STAGES, nil, stepped)
+                built, stepped = true, true
             end
             if ui.windows[address] then markTitle(ui.windows[address]) end
             Searched.noteOpened(try(function() return window.InventoryComponent end))
@@ -1263,9 +1313,8 @@ local function sync()
         alive[address] = true
         dropStale(address)
         if not ui.windows[address] and not ui.failed[address] then
-            local entry = buildContainerToolbar(found.panel, found.inventory)
-            if entry then ui.windows[address] = entry; ui.applied = false else ui.failed[address] = true end
-            built = true
+            advanceBuild(address, found.panel, CONTAINER_STAGES, found.inventory, stepped)
+            built, stepped = true, true
         end
         if ui.windows[address] then markTitle(ui.windows[address]) end
         Searched.noteOpened(found.inventory)
@@ -1276,6 +1325,9 @@ local function sync()
     if ui.column then UI.fitLayer(ui.column.layer) end
     for address in pairs(ui.failed) do
         if not alive[address] then ui.failed[address] = nil end
+    end
+    for address in pairs(ui.building) do
+        if not alive[address] then ui.building[address] = nil end
     end
     mark("windows")
     local panelsAlive = {}
@@ -1299,8 +1351,9 @@ local function sync()
         if not panelsAlive[address] or not valid(entry.panel) then ui.panels[address] = nil end
     end
     mark("panels")
+    local building = next(ui.building) ~= nil
     local hud = playerHud()
-    if not hud then return false end
+    if not hud then return building end
     if not Overview.isBuiltFor(hud) then
         if built then return true end
         local made = Overview.build(hud, CATEGORIES[ui.filter].label, function(template) return labelWidth(template, FILTER_LABELS) end)
@@ -1312,7 +1365,7 @@ local function sync()
         ui.column = buildColumnToolbar(hud)
         mark("column")
     end
-    return false
+    return building
 end
 
 local function toggleOverview()
@@ -1376,8 +1429,10 @@ local function stepAutoOverview(justOpened)
     end
 end
 
+local function isHovered(widget) return widget:IsHovered() end
+
 local function hovered(widget)
-    return valid(widget) and try(function() return widget:IsHovered() end) == true
+    return valid(widget) and select(2, pcall(isHovered, widget)) == true
 end
 
 local function attended(entry, bar, second)
@@ -1410,7 +1465,6 @@ end
 local function renamed(entry, name)
     Core.setCustomName(entry.key, name)
     markTitle(entry, true)
-    Markers.relabel()
     if Overview.isOpen() then Overview.refresh(settings.base_radius, ui.filter) end
 end
 
@@ -1466,13 +1520,14 @@ local function pollControls()
         UI.hoverText(column.storage.button, column.storage.text)
         UI.hoverArrow(column.filter.back) UI.hoverArrow(column.filter.next)
     end
-    Overview.poll({
+    ui.overviewHandlers = ui.overviewHandlers or {
         filter = function(direction) setFilter(ui.filter + direction) end,
         rerender = function() Overview.render(ui.filter) end,
         open = openPlace,
         take = askTake,
         tidy = startTidy,
-    })
+    }
+    Overview.poll(ui.overviewHandlers)
 end
 
 local function tickFlashes()
@@ -1485,29 +1540,32 @@ local function tickFlashes()
     end
 end
 
-local CATALOG_PER_FRAME = 40
+local CATALOG_PER_FRAME = 20
 
 local function reportSlow(start)
     local total = (os.clock() - start) * 1000
     if total >= 4 and os.clock() - profile.last > 1 then
         profile.last = os.clock()
         local parts, previous = {}, start
-        for _, entry in ipairs(profile.marks) do
-            parts[#parts + 1] = string.format("%s=%.1f", entry[1], (entry[2] - previous) * 1000)
-            previous = entry[2]
+        for index = 1, profile.count do
+            parts[#parts + 1] = string.format("%s=%.1f", profile.labels[index], (profile.times[index] - previous) * 1000)
+            previous = profile.times[index]
         end
         log(string.format("slow frame %.1fms: %s", total, table.concat(parts, " ")))
     end
-    profile.marks = {}
+    profile.count = 0
 end
+
+local function inventoryOpen(player) return player.InventoryOpen end
 
 local function tick()
     local start = os.clock()
+    Core.newFrame()
     Jobs.tick()
     mark("jobs")
     tickFlashes()
     local player = Core.playerInventory()
-    local open = valid(player) and try(function() return player.InventoryOpen end) == true
+    local open = valid(player) and select(2, pcall(inventoryOpen, player)) == true
     if not ui.catalogReady then
         ui.catalogReady = Core.warmCatalog(CATALOG_PER_FRAME)
         mark("catalog")

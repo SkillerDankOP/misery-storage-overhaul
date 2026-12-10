@@ -43,10 +43,16 @@ UI.children = MiseryUI.children
 UI.clear = MiseryUI.clear
 UI.copyStyle = MiseryUI.copyStyle
 
-function UI.panelPlate(owner, panel)
+function UI.panelHeaderBox(panel)
     if not valid(panel) then return nil end
+    local header = try(function() return panel.SizeBox_1 end)
+    if valid(header) then return header end
     local root = MiseryUI.treeRoot(panel)
-    local header = root and MiseryUI.find(root, "SizeBox_1")
+    return root and MiseryUI.find(root, "SizeBox_1") or nil
+end
+
+function UI.panelPlate(owner, panel)
+    local header = UI.panelHeaderBox(panel)
     if not header then return nil end
     local plate, map = UI.clone(header, owner, { leaf = { EquipmentTitleHorizontal = true } })
     local row = map.EquipmentTitleHorizontal
@@ -54,16 +60,18 @@ function UI.panelPlate(owner, panel)
     return plate, row, map
 end
 
-function UI.panelHeader(owner, panel, title, count)
-    if not valid(panel) then return nil end
-    local root = MiseryUI.treeRoot(panel)
-    local header = root and MiseryUI.find(root, "SizeBox_1")
+function UI.panelHeaderSteps(owner, panel, title, count)
+    local header = UI.panelHeaderBox(panel)
     if not header then return nil end
-    local plate, map = UI.clone(header, owner)
-    MiseryUI.setText(map.EquipmentTitleText, title)
-    MiseryUI.setText(map.WeightText, count or "")
-    MiseryUI.setText(map.WeightText_1, "")
-    return plate, map
+    local steps = MiseryUI.cloneSteps(header, owner, { skip = skipOwned() })
+    return function(budget)
+        local done, plate, map = steps(budget)
+        if not done then return false end
+        MiseryUI.setText(map.EquipmentTitleText, title)
+        MiseryUI.setText(map.WeightText, count or "")
+        MiseryUI.setText(map.WeightText_1, "")
+        return true, plate
+    end
 end
 
 function UI.windowPlate(window)

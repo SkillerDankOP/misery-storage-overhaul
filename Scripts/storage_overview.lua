@@ -5,15 +5,22 @@ local T = require("lang")
 local Overview = {}
 local valid, try = Core.valid, Core.try
 
-local SOURCES_PER_FRAME, ROWS_PER_FRAME = 12, 5
+local STEP_SECONDS, HEADER_WIDGETS_PER_STEP = 0.001, 4
 
 local state = {
     hud = nil, root = nil, list = nil, scroll = nil, summary = nil, filter = nil, tidy = nil, open = false,
     expanded = nil, rows = {}, index = nil, edges = {}, worker = nil, light = nil, rowFont = 18,
 }
 
+local LIGHT_TEXT = "/Game/SurvivalGameKitV2/Blueprints/Widgets/BP_NoServers.BP_NoServers_C:WidgetTree.TextBlock_34"
+
 local function lightTemplate()
     if valid(state.light) then return state.light end
+    local known = StaticFindObject(LIGHT_TEXT)
+    if valid(known) then
+        state.light = known
+        return known
+    end
     for _, block in ipairs(FindAllOf("TextBlock") or {}) do
         if Core.isInstance(block) then
             local material = try(function() return block.Font.FontMaterial:GetFName():ToString() end)
@@ -112,9 +119,12 @@ local function indexWorker(radius)
             end
             return false
         end
-        local last = math.min(#work.sources, work.position + SOURCES_PER_FRAME - 1)
-        for position = work.position, last do indexSource(work.index, work.sources[position]) end
-        work.position = last + 1
+        local started = os.clock()
+        while work.position <= #work.sources do
+            indexSource(work.index, work.sources[work.position])
+            work.position = work.position + 1
+            if os.clock() - started >= STEP_SECONDS then break end
+        end
         if work.position > #work.sources then
             finishIndex(work.index)
             return true, work.index
@@ -129,7 +139,7 @@ local function templates(hud)
     local panel = own and own.panel
     if not valid(panel) then
         for _, candidate in ipairs(FindAllOf("BP_InventoryPanel_C") or {}) do
-            if Core.isInstance(candidate) and try(function() return candidate:IsVisible() end) == true then panel = candidate break end
+            if Core.shown(candidate) then panel = candidate break end
         end
     end
     if not valid(list) or not valid(panel) then return nil end
@@ -166,59 +176,100 @@ local function searchBox(hud, t)
     pcall(function() box:SetHintText(FText(T("SEARCH"))) end)
     pcall(function() box:SetJustification(0) end)
     local slot = UI.addFill(row, box)
-    local panelRoot = UI.treeRoot(t.panel)
-    local title = panelRoot and UI.find(panelRoot, "EquipmentTitleText")
+    local title = try(function() return t.panel.EquipmentTitleText end)
+    if not valid(title) then
+        local panelRoot = UI.treeRoot(t.panel)
+        title = panelRoot and UI.find(panelRoot, "EquipmentTitleText")
+    end
     local inset = title and UI.structValue(try(function() return title.Slot end), "Padding", "margin")
     if inset then pcall(function() slot:SetPadding(inset) end) end
     return { plate = plate, box = box }
 end
 
-function Overview.build(hud, filterLabel, filterWidth)
-    local t = templates(hud)
-    if not t or not valid(t.anchor) or not t.listRoot then return false end
-    local canvas = try(function() return t.anchor:GetParent() end)
-    if not valid(canvas) then return false end
-    state.hud, state.t = hud, t
-    state.rowFont = math.floor((try(function() return t.plateText.Font.Size end) or 20) * 0.9 + 0.5)
-
-    local root, map = UI.clone(t.listRoot, hud, {
-        leaf = { VerticalBox_114 = true },
-        skip = function(_, name) return name == "HorizontalBox_Hints" end,
-    })
-    local title, list = map.TextBlock_187, map.VerticalBox_114
-    if not valid(root) or not valid(title) or not valid(list) then return false end
-    pcall(function() title:SetText(FText(T("Storage"))) end)
-
-    local bar, row = UI.panelPlate(hud, t.panel)
-    if bar then
-        state.filter = UI.selector(hud, t.buttonStyle, t.plateText, filterWidth(t.plateText), filterLabel)
-        UI.addCentered(row, state.filter.root)
-        UI.addFill(row, UI.spacer(hud, true))
-        state.summary = UI.text(hud, t.plateText, "")
-        UI.addCentered(row, state.summary)
-        UI.addCentered(row, UI.spacer(hud, false))
-        state.tidy = UI.textButton(hud, t.buttonStyle, t.plateText, "TIDY")
-        UI.addCentered(row, state.tidy.root)
-        local column = try(function() return title:GetParent() end)
-        local index = (try(function() return column:GetChildIndex(title) end) or 1) + 1
-        local slot = UI.insertAt(column, index, bar)
+-- WHY: the whole overview took 8 ms in the frame after the first inventory open; each stage runs on its
+-- own frame and the tree joins the HUD canvas only in the last one, so a half-built overview never shows.
+local BUILD_STAGES = {
+    function(b)
+        local t = templates(b.hud)
+        if not t or not valid(t.anchor) or not t.listRoot then return false end
+        b.canvas = try(function() return t.anchor:GetParent() end)
+        if not valid(b.canvas) then return false end
+        b.t = t
+    end,
+    function(b)
+        local root, map = UI.clone(b.t.listRoot, b.hud, {
+            leaf = { VerticalBox_114 = true },
+            skip = function(_, name) return name == "HorizontalBox_Hints" end,
+        })
+        b.root, b.map, b.title, b.list = root, map, map.TextBlock_187, map.VerticalBox_114
+        if not valid(root) or not valid(b.title) or not valid(b.list) then return false end
+        pcall(function() b.title:SetText(FText(T("Storage"))) end)
+    end,
+    function(b)
+        b.bar, b.row = UI.panelPlate(b.hud, b.t.panel)
+        if not b.bar then return end
+        b.filter = UI.selector(b.hud, b.t.buttonStyle, b.t.plateText, b.filterWidth(b.t.plateText), b.filterLabel)
+        UI.addCentered(b.row, b.filter.root)
+        UI.addFill(b.row, UI.spacer(b.hud, true))
+    end,
+    function(b)
+        if not b.bar then return end
+        b.summary = UI.text(b.hud, b.t.plateText, "")
+        UI.addCentered(b.row, b.summary)
+        UI.addCentered(b.row, UI.spacer(b.hud, false))
+        b.tidy = UI.textButton(b.hud, b.t.buttonStyle, b.t.plateText, "TIDY")
+        UI.addCentered(b.row, b.tidy.root)
+    end,
+    function(b)
+        if not b.bar then return end
+        local column = try(function() return b.title:GetParent() end)
+        local index = (try(function() return column:GetChildIndex(b.title) end) or 1) + 1
+        local slot = UI.insertAt(column, index, b.bar)
         local scrollArea = try(function() return column:GetChildAt(index + 1) end)
         if valid(scrollArea) then UI.copySlot(slot, scrollArea) end
-        local padding = UI.structValue(try(function() return t.panel.Slot end), "Padding", "margin")
+        local padding = UI.structValue(try(function() return b.t.panel.Slot end), "Padding", "margin")
         if padding then pcall(function() slot:SetPadding(padding) end) end
         pcall(function() slot:SetSize({ SizeRule = 0, Value = 1.0 }) end)
-        state.search = searchBox(hud, t)
-        if state.search then
-            local searchSlot = UI.insertAt(column, index + 1, state.search.plate)
-            UI.copySlot(searchSlot, bar)
+        b.column, b.index = column, index
+    end,
+    function(b)
+        if not b.bar then return end
+        b.search = searchBox(b.hud, b.t)
+        if b.search then
+            local searchSlot = UI.insertAt(b.column, b.index + 1, b.search.plate)
+            UI.copySlot(searchSlot, b.bar)
         end
-    end
+    end,
+    function(b)
+        local t = b.t
+        state.hud, state.t = b.hud, t
+        state.rowFont = math.floor((try(function() return t.plateText.Font.Size end) or 20) * 0.9 + 0.5)
+        state.filter, state.summary, state.tidy, state.search = b.filter, b.summary, b.tidy, b.search
+        local slot = b.canvas:AddChildToCanvas(b.root)
+        pcall(function() slot:SetZOrder(0) end)
+        state.slot, state.root, state.list = slot, b.root, b.list
+        state.scroll = b.map.ScrollBox_DeckControls or b.map.ScrollBox
+        b.root:SetVisibility(1)
+    end,
+}
 
-    local slot = canvas:AddChildToCanvas(root)
-    pcall(function() slot:SetZOrder(0) end)
-    state.slot, state.root, state.list = slot, root, list
-    state.scroll = map.ScrollBox_DeckControls or map.ScrollBox
-    root:SetVisibility(1)
+function Overview.build(hud, filterLabel, filterWidth)
+    local b = state.building
+    if not b or not valid(b.hud) or b.hud:GetAddress() ~= hud:GetAddress() then
+        b = { hud = hud, at = 1 }
+        state.building = b
+    end
+    b.filterLabel, b.filterWidth = filterLabel, filterWidth
+    if b.at > 1 and not valid(b.canvas) then
+        state.building = nil
+        return false
+    end
+    if BUILD_STAGES[b.at](b) == false then
+        state.building = nil
+        return false
+    end
+    b.at = b.at + 1
+    if b.at > #BUILD_STAGES then state.building = nil end
     return true
 end
 
@@ -310,15 +361,21 @@ local function renderWorker(filter, keepScroll)
     UI.clear(state.list)
     state.rows = {}
     UI.setText(state.summary, T("%d IN BASE", #(state.index.containers or {})))
+    local heading
     return function()
-        local last = math.min(#records, position + ROWS_PER_FRAME - 1)
-        for index = position, last do
-            local record = records[index]
+        local started = os.clock()
+        while position <= #records do
+            local record = records[position]
             if record.category ~= shownCategory then
-                shownCategory = record.category
-                local header = UI.panelHeader(hud, state.t.panel, Core.CATEGORIES[record.category].label, tostring(count[record.category]))
+                heading = heading or UI.panelHeaderSteps(hud, state.t.panel, Core.CATEGORIES[record.category].label, tostring(count[record.category]))
+                local done, header = true, nil
+                if heading then done, header = heading(HEADER_WIDGETS_PER_STEP) end
+                if not done then return false end
+                heading, shownCategory = nil, record.category
                 if header then addLine(header, { Left = 0, Top = inset, Right = 0, Bottom = inset * 0.5 }) end
+                if os.clock() - started >= STEP_SECONDS then break end
             end
+            position = position + 1
             local row = UI.make(hud, "HorizontalBox")
             local image = icon(hud, record.id)
             if image then
@@ -340,8 +397,8 @@ local function renderWorker(filter, keepScroll)
                 entry.places = lines
             end
             built = built + 1
+            if os.clock() - started >= STEP_SECONDS then break end
         end
-        position = last + 1
         if keep > 0 and valid(state.scroll) then pcall(function() state.scroll:SetScrollOffset(keep) end) end
         if position > #records then
             if built == 0 then

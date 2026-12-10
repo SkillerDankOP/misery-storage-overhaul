@@ -1,5 +1,5 @@
-![](media/banner-1cfb0f2209.png)
-![](media/badges-en-227ec7cb1e.png)
+![](media/banner-f38a230b73.png)
+![](media/badges-en-c1cef8778d.png)
 
 Sort containers, put everything away in one click, and find any stored item from one list.
 
@@ -40,6 +40,10 @@ Sort containers, put everything away in one click, and find any stored item from
 - [Survival Info: Base Board, Alerts, Crops, Fuel](https://steamcommunity.com/sharedfiles/filedetails/?id=3847287835)
 - [Map and Compass: Large Map, Mini-map, Markers](https://steamcommunity.com/sharedfiles/filedetails/?id=3847362725)
 - [Chronicle: Run Journal and Survival Stats](https://steamcommunity.com/sharedfiles/filedetails/?id=3847981590)
+- [Dev Tools: Inspector, Lua Console and Teleport for Modders](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765158)
+- [Quick Use Wheel: Food, Drinks and Meds on a Key](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765178)
+- [Survival Tuning: Needs Drain, Stack Size and Weapon Sway Sliders](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765196)
+- [Zone Director: Distress Signals, Hunting Packs, Storm Fronts and Guarded Stashes](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765212)
 
 ## Source and issues
 [github.com/SkillerDankOP/misery-storage-overhaul](https://github.com/SkillerDankOP/misery-storage-overhaul)

@@ -49,30 +49,59 @@ end
 
 local EXCLUDED_OWNERS = { BP_DungeonDoor_C = true }
 
+local function callIsValid(object) return object:IsValid() end
+
 function Core.valid(object)
     if object == nil then return false end
-    local ok, result = pcall(function() return object:IsValid() end)
+    local ok, result = pcall(callIsValid, object)
     return ok and result == true
 end
 local valid = Core.valid
 
-function Core.try(fn)
-    local ok, result = pcall(fn)
+function Core.try(fn, ...)
+    local ok, result = pcall(fn, ...)
     if ok then return result end
 end
 local try = Core.try
 
+-- WHY: every UFunction call or object read allocates about 250 bytes of shared Lua garbage, but flag checks
+-- allocate none: CDOs and their subobjects carry these flags, and widgets loaded from assets are never shown.
+local DEFAULT_FLAGS, LOADED_FLAG = 0x10 | 0x20 | 0x40000, 0x80000
+local function hasFlags(object, flags) return object:HasAnyFlags(flags) end
+local function fullName(object) return object:GetFullName() end
+
 function Core.isInstance(object)
     if not valid(object) then return false end
-    local name = try(function() return object:GetFullName() end) or ""
-    return not name:find("Default__", 1, true)
+    if select(2, pcall(hasFlags, object, DEFAULT_FLAGS)) == false then return true end
+    local ok, name = pcall(fullName, object)
+    return not (ok and name or ""):find("Default__", 1, true)
 end
 local isInstance = Core.isInstance
 
+local function isVisible(widget) return widget:IsVisible() end
+
+function Core.shown(widget)
+    return isInstance(widget) and select(2, pcall(hasFlags, widget, LOADED_FLAG)) ~= true
+        and select(2, pcall(isVisible, widget)) == true
+end
+
+local classNames = {}
+local function classOf(object) return object:GetClass() end
+local function nameOf(class) return class:GetFName():ToString() end
+
 function Core.className(object)
     if not valid(object) then return "" end
-    local class = try(function() return object:GetClass() end)
-    return valid(class) and (try(function() return class:GetFName():ToString() end) or "") or ""
+    local ok, class = pcall(classOf, object)
+    if not ok or not valid(class) then return "" end
+    local address = class:GetAddress()
+    local name = classNames[address]
+    if not name then
+        local named, text = pcall(nameOf, class)
+        if not named then return "" end
+        name = text
+        classNames[address] = name
+    end
+    return name
 end
 
 local catalog = {}
@@ -273,27 +302,87 @@ function Core.totalOf(inventory, id)
     return total
 end
 
+local INVENTORY_PATH = "/Game/SurvivalGameKitV2/Components/BP_MasterInventory.BP_MasterInventory_C:"
+local CONTENT_HOOKS = { "UpdateInvSlots", "SetNewSlotItem", "OnRep_ItemCount", "ClientUpdateInventory" }
+local contents = { hooked = false, versions = {} }
+
+local function noteChange(context)
+    local inventory = context:get()
+    if valid(inventory) then
+        local address = inventory:GetAddress()
+        contents.versions[address] = (contents.versions[address] or 0) + 1
+    end
+end
+
+function Core.hookContents()
+    if contents.hooked then return true end
+    if not valid(StaticFindObject(INVENTORY_PATH .. CONTENT_HOOKS[1])) then return false end
+    contents.hooked = true
+    for _, name in ipairs(CONTENT_HOOKS) do
+        if not pcall(RegisterHook, INVENTORY_PATH .. name, noteChange) then print("[MiseryStorage] could not hook " .. name .. "\n") end
+    end
+    return true
+end
+
+function Core.contentVersion(inventory)
+    return contents.versions[inventory:GetAddress()] or 0
+end
+
 Core.playerInventory = Hub.player
 
+local frame = { panels = nil, own = nil, shown = nil, owned = {}, names = {} }
+
+function Core.newFrame()
+    frame.panels, frame.own, frame.shown = nil, nil, nil
+    if next(frame.owned) then frame.owned = {} end
+    if next(frame.names) then frame.names = {} end
+end
+
+function Core.panels()
+    frame.panels = frame.panels or FindAllOf("BP_InventoryPanel_C") or {}
+    return frame.panels
+end
+
+local function panelInventory(panel) return panel.InventoryComponent end
+local function ownerOf(inventory) return inventory:GetOwner() end
+
+function Core.shownPanels()
+    if frame.shown then return frame.shown end
+    local list = {}
+    for _, panel in ipairs(Core.panels()) do
+        if Core.shown(panel) then
+            local ok, inventory = pcall(panelInventory, panel)
+            inventory = ok and inventory or nil
+            local owner = nil
+            if valid(inventory) then
+                local found, actor = pcall(ownerOf, inventory)
+                owner = found and actor or nil
+            end
+            list[#list + 1] = { panel = panel, inventory = inventory, owner = owner, ownerClass = Core.className(owner) }
+        end
+    end
+    frame.shown = list
+    return list
+end
+
 function Core.ownInventories()
+    if frame.own then return frame.own end
     local list, seen = {}, {}
-    for _, panel in ipairs(FindAllOf("BP_InventoryPanel_C") or {}) do
-        if isInstance(panel) and try(function() return panel:IsVisible() end) == true then
-            local inventory = try(function() return panel.InventoryComponent end)
-            if valid(inventory) and not seen[inventory:GetAddress()] then
-                local ownerClass = Core.className(try(function() return inventory:GetOwner() end))
-                if ownerClass == "BP_SGKController_C" or ownerClass == "BP_GlobalInventoryManager_C" then
-                    seen[inventory:GetAddress()] = true
-                    list[#list + 1] = { inventory = inventory, panel = panel }
-                end
+    for _, shown in ipairs(Core.shownPanels()) do
+        local inventory = shown.inventory
+        if valid(inventory) and not seen[inventory:GetAddress()] then
+            if shown.ownerClass == "BP_SGKController_C" or shown.ownerClass == "BP_GlobalInventoryManager_C" then
+                seen[inventory:GetAddress()] = true
+                list[#list + 1] = { inventory = inventory, panel = shown.panel }
             end
         end
     end
-    table.sort(list, function(a, b)
-        local ay = try(function() return a.panel:GetParent():GetChildIndex(a.panel) end) or 0
-        local by = try(function() return b.panel:GetParent():GetChildIndex(b.panel) end) or 0
-        return ay < by
-    end)
+    for _, entry in ipairs(list) do
+        local parent = try(function() return entry.panel:GetParent() end)
+        entry.order = valid(parent) and try(function() return parent:GetChildIndex(entry.panel) end) or 0
+    end
+    table.sort(list, function(a, b) return a.order < b.order end)
+    frame.own = list
     return list
 end
 
@@ -320,9 +409,13 @@ function Core.containerKey(actor)
 end
 
 function Core.containerName(inventory)
+    local address = valid(inventory) and inventory:GetAddress()
+    local cached = address and frame.names[address]
+    if cached then return cached end
     local name = try(function() return inventory.InventoryDetails[Key.containerName]:ToString() end)
-    if name and name ~= "" then return name end
-    return T("Container")
+    if not name or name == "" then name = T("Container") end
+    if address then frame.names[address] = name end
+    return name
 end
 
 local STORAGE_CLASS = "/Game/SurvivalGameKitV2/Blueprints/BuildParts/BP_MasterStorageBuildPart.BP_MasterStorageBuildPart_C"
@@ -351,29 +444,70 @@ function Core.worldLoot(owner)
     return isStorage(owner) and (generated(owner) or not hasOwners(owner))
 end
 
+local INVENTORIES_SECONDS, UNOWNED_SECONDS, SPOT_SECONDS = 5, 30, 10
+local inventories = { list = nil, at = -100 }
+local known = { world = nil, entries = {} }
+
+local function sameWorld()
+    local world = Core.loadedWorld()
+    if known.world ~= world then known.world, known.entries, inventories.list = world, {}, nil end
+end
+
+function Core.allInventories()
+    sameWorld()
+    if not inventories.list or os.clock() - inventories.at > INVENTORIES_SECONDS then
+        inventories.list, inventories.at = FindAllOf("BP_MasterInventory_C") or {}, os.clock()
+    end
+    return inventories.list
+end
+
+function Core.known(inventory)
+    sameWorld()
+    local address = inventory:GetAddress()
+    local entry = known.entries[address]
+    if entry and entry.owner and valid(entry.owner) then
+        if os.clock() - entry.at > SPOT_SECONDS then entry.spot, entry.at = location(entry.owner) or entry.spot, os.clock() end
+        return entry
+    end
+    if entry and not entry.owner and os.clock() - entry.at < UNOWNED_SECONDS then return entry end
+    entry = { at = os.clock() }
+    if Core.className(inventory) == "BP_MasterInventory_C" then
+        local owner = try(function() return inventory:GetOwner() end)
+        local spot = valid(owner) and location(owner)
+        if spot then entry.owner, entry.spot = owner, spot end
+    end
+    known.entries[address] = entry
+    return entry
+end
+
+function Core.classified(entry, inventory)
+    if entry.placed == nil and entry.owner then
+        entry.placed, entry.loot = Core.playerPlaced(entry.owner), Core.worldLoot(entry.owner)
+        entry.key, entry.name = Core.containerKey(entry.owner), Core.containerName(inventory)
+    end
+    return entry
+end
+
 function Core.scanner(radiusMeters)
     local player = Core.playerInventory()
     local pawn = player and try(function() return player.SGKCharacter end)
     local here = valid(pawn) and location(pawn)
     local scan = {
         here = here, radius = radiusMeters, position = 1, list = {},
-        candidates = here and (FindAllOf("BP_MasterInventory_C") or {}) or {},
+        candidates = here and Core.allInventories() or {},
     }
     function scan.step(budget)
         local last = math.min(#scan.candidates, scan.position + budget - 1)
         for index = scan.position, last do
             local inventory = scan.candidates[index]
-            if valid(inventory) and Core.className(inventory) == "BP_MasterInventory_C" then
-                local owner = try(function() return inventory:GetOwner() end)
-                local spot = valid(owner) and location(owner)
-                if spot then
-                    local distance = math.sqrt((spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2) / 100
-                    if distance <= scan.radius and Core.playerPlaced(owner) then
-                        scan.list[#scan.list + 1] = {
-                            inventory = inventory, owner = owner, key = Core.containerKey(owner),
-                            name = Core.containerName(inventory), distance = distance,
-                        }
-                    end
+            local entry = valid(inventory) and Core.known(inventory)
+            local spot = entry and entry.spot
+            if spot then
+                local distance = math.sqrt((spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2) / 100
+                if distance <= scan.radius and Core.classified(entry, inventory).placed then
+                    scan.list[#scan.list + 1] = {
+                        inventory = inventory, owner = entry.owner, key = entry.key, name = entry.name, distance = distance,
+                    }
                 end
             end
         end
@@ -431,14 +565,21 @@ Core.saveSlot = saveSlot
 
 local RENDER_TOLERANCE = 0.3
 
+local function rendered(owner) return owner:WasRecentlyRendered(RENDER_TOLERANCE) end
+
 function Core.canSee(owner)
-    return try(function() return owner:WasRecentlyRendered(RENDER_TOLERANCE) end) ~= false
+    local ok, result = pcall(rendered, owner)
+    return not ok or result ~= false
 end
+
+local world = { address = nil, slot = nil, name = "none" }
 
 function Core.loadedWorld()
     local slot, player = Hub.slot(), Hub.player()
     if not slot or not player then return "none" end
-    return player:GetAddress() .. ":" .. slot
+    local address = player:GetAddress()
+    if address ~= world.address or slot ~= world.slot then world.address, world.slot, world.name = address, slot, address .. ":" .. slot end
+    return world.name
 end
 
 local function keyedStore(prefix)
@@ -521,8 +662,19 @@ function Core.places()
     return list
 end
 
+local labelVersions = {}
+
+function Core.labelVersion(key)
+    return key and labelVersions[key] or 0
+end
+
+local function relabel(key)
+    if key then labelVersions[key] = (labelVersions[key] or 0) + 1 end
+end
+
 function Core.setRole(key, role)
     roles.set(key, role ~= "none" and role or nil)
+    relabel(key)
 end
 
 function Core.customName(key)
@@ -534,6 +686,7 @@ function Core.setCustomName(key, name)
     local length = utf8.len(clean)
     if length and length > NAME_LIMIT then clean = clean:sub(1, utf8.offset(clean, NAME_LIMIT + 1) - 1) end
     names.set(key, clean ~= "" and clean or nil)
+    relabel(key)
 end
 
 local locks = { slot = nil, values = {}, version = 0 }
@@ -564,7 +717,15 @@ local function saveLocks()
 end
 
 function Core.isOwn(inventory)
-    return valid(inventory) and OWN_OWNERS[Core.className(try(function() return inventory:GetOwner() end))] == true
+    if not valid(inventory) then return false end
+    local address = inventory:GetAddress()
+    local own = frame.owned[address]
+    if own == nil then
+        local ok, owner = pcall(ownerOf, inventory)
+        own = OWN_OWNERS[Core.className(ok and owner or nil)] == true
+        frame.owned[address] = own
+    end
+    return own
 end
 
 function Core.lockVersion()

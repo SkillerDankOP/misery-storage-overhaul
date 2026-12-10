@@ -89,7 +89,7 @@ local function prune(inventory, locked)
     if os.clock() - record.at < PRUNE_SECONDS then return end
     record.at = os.clock()
     local _, items = Core.capture(inventory)
-    if not items then return end
+    if not items then return true end
     local filled = {}
     for _, item in ipairs(items) do
         for _, index in ipairs(item.cells or { item.root }) do filled[index] = true end
@@ -102,6 +102,7 @@ local function prune(inventory, locked)
     end
     record.seen = now
     if #empty > 0 then Core.setLocked(inventory, empty, false) end
+    return true
 end
 
 local function sweep()
@@ -120,8 +121,10 @@ end
 
 function Locks.refresh(panels)
     sweep()
+    -- WHY: each prune reads a whole bag (3 to 11 ms with every locked bag in one frame); its 1.5 s gate
+    -- rotates the bags, so one capture per refresh keeps the cost to a single bag.
     for _, entry in ipairs(panels) do
-        if valid(entry.inventory) and Core.isOwn(entry.inventory) then prune(entry.inventory, Core.lockedCells(entry.inventory)) end
+        if valid(entry.inventory) and Core.isOwn(entry.inventory) and prune(entry.inventory, Core.lockedCells(entry.inventory)) then break end
     end
     local version = Core.lockVersion()
     for _, entry in ipairs(panels) do
