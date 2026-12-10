@@ -1172,7 +1172,9 @@ local function buildColumnToolbar(hud)
     local panelPadding = UI.structValue(try(function() return panel.Slot end), "Padding", "margin")
     local layer = UI.layerBelow(list, titleBlock, { bar })
     if not layer then return nil end
-    if panelPadding then pcall(function() bar.Slot:SetPadding(panelPadding) end) end
+    if panelPadding then
+        pcall(function() bar.Slot:SetPadding({ Left = panelPadding.Left, Top = 0, Right = panelPadding.Right, Bottom = 0 }) end)
+    end
     return {
         hud = hud, list = list, root = bar, layer = layer, bar = plateMap.EquipmentTitleBorder or bar,
         filter = filter, kits = kits, deposit = deposit, storage = storage, down = {},
@@ -1362,6 +1364,7 @@ local function sync()
     end
     if not ui.column or not valid(ui.column.list) or ui.column.hud:GetAddress() ~= hud:GetAddress() then
         if built then return true end
+        if ui.column then UI.removeLayer(ui.column.layer) end
         ui.column = buildColumnToolbar(hud)
         mark("column")
     end

@@ -260,10 +260,21 @@ local function desiredHeight(widget)
     return try(function() return widget:GetDesiredSize().Y end) or 0
 end
 
+local layers, original = {}, {}
+
+local function clearLayers(overlay)
+    local key = overlay:GetAddress()
+    if layers[key] then UI.removeLayer(layers[key]) end
+    for _, child in ipairs(MiseryUI.children(overlay)) do
+        if valid(UI.owned[child:GetAddress()]) then pcall(function() child:RemoveFromParent() end) end
+    end
+end
+
 function UI.layerBelow(owner, anchor, rows)
     local column = try(function() return anchor:GetParent() end)
     local overlay = valid(column) and try(function() return column:GetParent() end)
     if not valid(overlay) or Core.className(overlay) ~= "Overlay" then return nil end
+    clearLayers(overlay)
     local layer = UI.make(owner, "VerticalBox")
     if not valid(layer) then return nil end
     pcall(function() layer:SetVisibility(SELF_HIT_ONLY) end)
@@ -283,11 +294,16 @@ function UI.layerBelow(owner, anchor, rows)
     pcall(function() slot:SetVerticalAlignment(TOP) end)
     local following = try(function() return column:GetChildAt(last + 1) end)
     local spaced = valid(following) and following or anchor
-    local padding = slotSettings(spaced).padding or { Left = 0, Top = 0, Right = 0, Bottom = 0 }
-    local handle = { layer = layer, spaced = spaced, below = spaced ~= anchor, ghosts = ghosts, rows = rows, padding = padding, room = -1 }
+    local base = original[spaced:GetAddress()] or {}
+    original[spaced:GetAddress()] = base
+    base.padding = base.padding or slotSettings(spaced).padding or { Left = 0, Top = 0, Right = 0, Bottom = 0 }
+    local handle = { layer = layer, spaced = spaced, below = spaced ~= anchor, ghosts = ghosts, rows = rows, padding = base.padding, room = -1 }
     if valid(following) and Core.className(following) == "SizeBox" and try(function() return following.bOverride_HeightOverride end) == true then
         handle.squeeze = following
+        base.height = base.height or try(function() return following.HeightOverride end)
+        handle.squeezeBase, handle.base = base.height, base
     end
+    layers[overlay:GetAddress()], handle.overlay = handle, overlay:GetAddress()
     UI.own(layer)
     UI.fitLayer(handle)
     return handle
@@ -312,7 +328,10 @@ function UI.fitLayer(handle)
     local squeeze = handle.squeeze
     if valid(squeeze) then
         local height = try(function() return squeeze.HeightOverride end)
-        if type(height) == "number" and height ~= handle.squeezed then handle.squeezeBase = height end
+        if type(height) == "number" and (handle.squeezeBase == nil or (handle.squeezed and height ~= handle.squeezed)) then
+            handle.squeezeBase = height
+            if handle.base then handle.base.height = height end
+        end
         if handle.squeezeBase and (room ~= handle.room or height ~= handle.squeezed) then
             handle.squeezed = math.max(0, handle.squeezeBase - room)
             pcall(function() squeeze:SetHeightOverride(handle.squeezed) end)
@@ -327,6 +346,7 @@ end
 
 function UI.removeLayer(handle)
     if not handle then return end
+    if layers[handle.overlay] == handle then layers[handle.overlay] = nil end
     if valid(handle.layer) then pcall(function() handle.layer:RemoveFromParent() end) end
     if valid(handle.spaced) then pcall(function() handle.spaced.Slot:SetPadding(handle.padding) end) end
     if valid(handle.squeeze) and handle.squeezeBase then pcall(function() handle.squeeze:SetHeightOverride(handle.squeezeBase) end) end
