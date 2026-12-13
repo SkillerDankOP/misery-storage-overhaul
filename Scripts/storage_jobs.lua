@@ -78,6 +78,8 @@ function Jobs.sequence(player, steps, options)
                 before = { amount = source.amount }
             end
             player:ServerMoveItem(Core.slot(step.from, step.fromRoot), Core.slot(step.to, step.toRoot), step.rotated == true, step.kind == "split", 0)
+            Core.touch(step.from)
+            Core.touch(step.to)
         end
         waited = waited + 1
         local finished = false

@@ -302,30 +302,18 @@ function Core.totalOf(inventory, id)
     return total
 end
 
-local INVENTORY_PATH = "/Game/SurvivalGameKitV2/Components/BP_MasterInventory.BP_MasterInventory_C:"
-local CONTENT_HOOKS = { "UpdateInvSlots", "SetNewSlotItem", "OnRep_ItemCount", "ClientUpdateInventory" }
-local contents = { hooked = false, versions = {} }
+-- WHY: inventory update hooks fire inside the mod's own ServerMoveItem calls and nested UE4SS hook dispatch
+-- crashes natively; markers redraw only with the menu closed, so moves and menu closes bump versions instead.
+local versions = {}
 
-local function noteChange(context)
-    local inventory = context:get()
-    if valid(inventory) then
-        local address = inventory:GetAddress()
-        contents.versions[address] = (contents.versions[address] or 0) + 1
-    end
-end
-
-function Core.hookContents()
-    if contents.hooked then return true end
-    if not valid(StaticFindObject(INVENTORY_PATH .. CONTENT_HOOKS[1])) then return false end
-    contents.hooked = true
-    for _, name in ipairs(CONTENT_HOOKS) do
-        if not pcall(RegisterHook, INVENTORY_PATH .. name, noteChange) then print("[MiseryStorage] could not hook " .. name .. "\n") end
-    end
-    return true
+function Core.touch(inventory)
+    if not valid(inventory) then return end
+    local address = inventory:GetAddress()
+    versions[address] = (versions[address] or 0) + 1
 end
 
 function Core.contentVersion(inventory)
-    return contents.versions[inventory:GetAddress()] or 0
+    return versions[inventory:GetAddress()] or 0
 end
 
 Core.playerInventory = Hub.player

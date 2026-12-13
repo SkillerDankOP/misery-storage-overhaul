@@ -142,6 +142,8 @@ local function returnParked(target, steps, failedIndex)
                     local player = Core.playerInventory()
                     if root and valid(player) then
                         player:ServerMoveItem(Core.slot(step.to, step.toRoot), Core.slot(target, root), rotated, false, 0)
+                        Core.touch(step.to)
+                        Core.touch(target)
                     end
                 end
             end
@@ -187,6 +189,7 @@ local function sortStepper(target, player)
             if not valid(player) then return "failed", "player vanished" end
             pending = { id = id, from = source.root, amount = source.amount, total = total, waited = 0 }
             player:ServerMoveItem(Core.slot(target, source.root), Core.slot(target, destination.root), source.rotated, false, 0)
+            Core.touch(target)
             return "running"
         elseif phase == "plan" then
             local grid, captured = Core.capture(target)
@@ -639,7 +642,18 @@ local function chain(factories, doneMessage)
     end
 end
 
-local ui = { windows = {}, panels = {}, failed = {}, building = {}, column = nil, filter = 1, applied = false, frame = 0, flashes = {} }
+local ui = { windows = {}, panels = {}, failed = {}, building = {}, viewed = {}, column = nil, filter = 1, applied = false, frame = 0, flashes = {} }
+
+local function noteViewed(inventory)
+    if valid(inventory) then ui.viewed[inventory:GetAddress()] = inventory end
+end
+
+local function touchViewed()
+    for address, inventory in pairs(ui.viewed) do
+        Core.touch(inventory)
+        ui.viewed[address] = nil
+    end
+end
 
 local function flash(text, message, restore, frames)
     if not valid(text) then return end
@@ -1245,8 +1259,16 @@ local CONTAINER_STAGES = {
     end,
 }
 
+local KEEP_ON_RESTART = { window = true, stages = true, inventory = true }
+
 local function stepBuild(build)
     if not valid(build.window) then return false end
+    if build.at > 1 and not UI.allAlive(build) then
+        for key in pairs(build) do
+            if not KEEP_ON_RESTART[key] then build[key] = nil end
+        end
+        build.at = 1
+    end
     local result = build.stages[build.at](build)
     if result == false then return false end
     build.at = build.at + 1
@@ -1307,7 +1329,9 @@ local function sync()
                 built, stepped = true, true
             end
             if ui.windows[address] then markTitle(ui.windows[address]) end
-            Searched.noteOpened(try(function() return window.InventoryComponent end))
+            local inventory = try(function() return window.InventoryComponent end)
+            noteViewed(inventory)
+            Searched.noteOpened(inventory)
         end
     end
     for _, found in ipairs(containerPanels()) do
@@ -1319,6 +1343,7 @@ local function sync()
             built, stepped = true, true
         end
         if ui.windows[address] then markTitle(ui.windows[address]) end
+        noteViewed(found.inventory)
         Searched.noteOpened(found.inventory)
     end
     for address, entry in pairs(ui.windows) do
@@ -1422,7 +1447,7 @@ local function stepAutoOverview(justOpened)
         if not ui.atBase then ui.auto = nil return end
     end
     local screen = Hub.layout and Hub.layout.screen and Hub.layout.screen()
-    local containers = next(ui.windows) ~= nil or (screen and screen.container) == true
+    local containers = next(ui.windows) ~= nil or (screen and screen.container) == true or Overview.anchorInUse()
     if containers then
         if auto.shown and Overview.isOpen() then Overview.hide() end
         auto.shown = false
@@ -1588,9 +1613,10 @@ local function tick()
     local justOpened = open and not ui.wasOpen
     ui.wasOpen = open
     if not open then
+        if next(ui.viewed) then touchViewed() end
         ui.auto = nil
         if ui.filter ~= 1 then setFilter(1) end
-        if Overview.isOpen() then Overview.hide() end
+        if Overview.isOpen() then Overview.hide(true) end
         if Modal.isOpen() then Modal.close() end
         mark("closed")
         reportSlow(start)

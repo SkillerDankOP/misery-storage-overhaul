@@ -144,7 +144,6 @@ function Searched.step(settings, menuOpen)
         return
     end
     load()
-    Core.hookContents()
     local unsearched = settings.unsearched == true
     if next(state.keys) == nil and not unsearched then return end
     local player = Core.playerInventory()

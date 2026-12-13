@@ -186,7 +186,6 @@ function Markers.step(settings, menuOpen)
         return
     end
     if menuOpen then showAll(false) state.looked = false return end
-    Core.hookContents()
     state.shown = nil
     if os.clock() - (state.worldAt or -100) > WORLD_CHECK_SECONDS then
         state.worldAt = os.clock()

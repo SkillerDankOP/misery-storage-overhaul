@@ -260,7 +260,7 @@ function Overview.build(hud, filterLabel, filterWidth)
         state.building = b
     end
     b.filterLabel, b.filterWidth = filterLabel, filterWidth
-    if b.at > 1 and not valid(b.canvas) then
+    if b.at > 1 and not UI.allAlive(b) then
         state.building = nil
         return false
     end
@@ -455,10 +455,12 @@ function Overview.show(radius, filter)
     Overview.refresh(radius, filter)
 end
 
-function Overview.hide()
+-- WHY: the anchor is the external equipment panel (mannequins); restoring it after the game closed the
+-- inventory left that panel on screen with no way to close it, so a closing inventory keeps the game's state.
+function Overview.hide(inventoryClosed)
     if valid(state.root) then state.root:SetVisibility(1) end
     local anchor = state.t and state.t.anchor
-    if valid(anchor) and state.anchorVisibility ~= nil then
+    if not inventoryClosed and valid(anchor) and state.anchorVisibility ~= nil then
         local previous = state.anchorVisibility
         pcall(function() anchor:SetVisibility(previous) end)
     end
@@ -472,6 +474,11 @@ function Overview.destroy()
 end
 
 function Overview.isOpen() return state.open and valid(state.root) end
+
+function Overview.anchorInUse()
+    local anchor = state.t and state.t.anchor
+    return not Overview.isOpen() and Core.shown(anchor)
+end
 
 function Overview.debug()
     local items = {}

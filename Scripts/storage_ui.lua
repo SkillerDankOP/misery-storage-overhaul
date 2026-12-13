@@ -30,6 +30,15 @@ local function skipOwned(extra)
 end
 UI.skipOwned = skipOwned
 
+function UI.allAlive(record, depth)
+    depth = depth or 3
+    for _, value in pairs(record) do
+        if type(value) == "userdata" and not valid(value) then return false end
+        if type(value) == "table" and depth > 1 and not UI.allAlive(value, depth - 1) then return false end
+    end
+    return true
+end
+
 function UI.clone(source, outer, options, map)
     options = options or {}
     options.skip = skipOwned(options.skip)
@@ -231,6 +240,10 @@ local function holdsUserWidget(widget)
 end
 
 function UI.insertAll(panel, index, widgets)
+    if not valid(panel) then return nil end
+    for _, widget in ipairs(widgets) do
+        if not valid(widget) then return nil end
+    end
     local count = try(function() return panel:GetChildrenCount() end) or 0
     local moved = {}
     for position = index, count - 1 do
@@ -271,7 +284,10 @@ local function clearLayers(overlay)
 end
 
 function UI.layerBelow(owner, anchor, rows)
-    local column = try(function() return anchor:GetParent() end)
+    for _, row in ipairs(rows) do
+        if not valid(row) then return nil end
+    end
+    local column = valid(anchor) and try(function() return anchor:GetParent() end)
     local overlay = valid(column) and try(function() return column:GetParent() end)
     if not valid(overlay) or Core.className(overlay) ~= "Overlay" then return nil end
     clearLayers(overlay)
@@ -353,6 +369,9 @@ function UI.removeLayer(handle)
 end
 
 function UI.stackInside(owner, box, rows)
+    for _, row in ipairs(rows) do
+        if not valid(row) then return nil end
+    end
     local content = valid(box) and try(function() return box:GetChildAt(0) end)
     if not valid(content) or valid(UI.owned[content:GetAddress()]) or holdsUserWidget(content) then return nil end
     local stack = UI.make(owner, "VerticalBox")
