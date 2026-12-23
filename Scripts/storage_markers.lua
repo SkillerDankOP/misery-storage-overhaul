@@ -8,7 +8,7 @@ local VISIBLE, HIDDEN = 4, 2
 local ENTRIES_PER_STEP, PREPARE_REACH = 24, 2.5
 local SCAN_PER_STEP = 20
 local RESCAN_SECONDS, RETRY_SECONDS, WORLD_CHECK_SECONDS, SETTLE_SECONDS = 30, 2, 1, 20
-local REFRESH_SECONDS, LOOK_SECONDS, SEE_SECONDS = 60, 0.25, 0.2
+local REFRESH_SECONDS, LOOK_SECONDS, SEE_SECONDS, PLATES_SECONDS = 60, 0.1, 0.1, 3
 
 local state = { active = {}, info = {}, scan = nil, list = {}, scannedAt = -100 }
 local libraries = {}
@@ -24,7 +24,8 @@ end
 local function lookTarget()
     if os.clock() - (state.lookAt or -100) < LOOK_SECONDS then return state.look end
     state.lookAt, state.look = os.clock(), nil
-    for _, plate in ipairs(FindAllOf("BP_ItemName_C") or {}) do
+    if state.lookAt - (state.platesAt or -100) >= PLATES_SECONDS then state.platesAt, state.plates = state.lookAt, FindAllOf("BP_ItemName_C") or {} end
+    for _, plate in ipairs(state.plates) do
         if Core.shown(plate) then
             local actor = try(function() return plate.LastActor end)
             if valid(actor) then
@@ -146,6 +147,7 @@ function Markers.clear()
         state.active[key] = nil
         count = count + 1
     end
+    state.platesAt, state.plates = nil, {}
     return count
 end
 

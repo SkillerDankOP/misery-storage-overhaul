@@ -1,5 +1,5 @@
-![](media/banner-68346ef276.png)
-![](media/badges-en-ae3aa46dcb.png)
+![](media/banner-b9cca8365c.png)
+![](media/badges-en-f6bc593bd7.png)
 
 Sort containers, put everything away in one click, and find any stored item from one list.
 
@@ -9,11 +9,11 @@ Sort containers, put everything away in one click, and find any stored item from
 
 ## Features
 - **Sort** any container or bag by category, name, size or weight. Partial stacks merge.
-- **Category filter** dims everything except the category you pick. Trade goods gathers the junk and trophies traders buy.
+- **Category filter** dims everything except the category you pick from a list with item counts. One click clears it. Trade goods gathers the junk and trophies traders buy.
 - **Deposit** puts carried items away in your base: onto matching stacks first, then into containers with a fitting role, then into free space. It reaches your whole base by default; a deposit range setting can keep it to the room you stand in.
 ![](media/deposit.gif)
 - **Store one item**: right-click an item in your bags and pick STORE to put just that item or stack away the same way. Needs MISERY Mod Hub 1.7.0.
-- **Storage overview** lists every item in your base with icons, totals and locations, with search. Open a container from anywhere or take an exact amount (one, half, all or a slider). At base it opens by itself with the inventory.
+- **Storage overview** lists every item in your base with icons, totals and locations, with search. Sort it by name or amount and fold categories you do not need. Open a container from anywhere or take an exact amount (one, half, all or a slider). At base it opens by itself with the inventory.
 ![](media/overview.gif)
 - **Kits**: save what you carry as a kit such as "Expedition" or "Farming". Pack makes your bags match it: what is not in the kit goes to base storage, and what is missing comes out of it.
 - **Container roles** such as Ammo or Medical. Tidy moves stray items to the container whose role fits, or without roles, to the container that mostly holds their kind.
@@ -44,6 +44,7 @@ Sort containers, put everything away in one click, and find any stored item from
 - [Quick Use Wheel: Food, Drinks and Meds on a Key](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765178)
 - [Survival Tuning: Needs Drain, Stack Size and Weapon Sway Sliders](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765196)
 - [Zone Director: Distress Signals, Hunting Packs, Storm Fronts and Guarded Stashes](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765212)
+- [Ambience: Horror Sounds for Night, Storms, Bunkers and Emissions](https://steamcommunity.com/sharedfiles/filedetails/?id=3861469394)
 
 ## Source and issues
 [github.com/SkillerDankOP/misery-storage-overhaul](https://github.com/SkillerDankOP/misery-storage-overhaul)

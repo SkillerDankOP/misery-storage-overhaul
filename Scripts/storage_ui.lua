@@ -120,6 +120,48 @@ function UI.text(owner, template, label, opacity)
     return block
 end
 
+local LIGHT_TEXT = "/Game/SurvivalGameKitV2/Blueprints/Widgets/BP_NoServers.BP_NoServers_C:WidgetTree.TextBlock_34"
+local TONES = { tool = { R = 0.8, G = 0.76, B = 0.65, A = 1 }, active = { R = 0.98, G = 0.72, B = 0.28, A = 1 } }
+local REST_OPACITY, light = 0.85, nil
+
+function UI.lightTemplate()
+    if valid(light) then return light end
+    local known = StaticFindObject(LIGHT_TEXT)
+    if valid(known) then
+        light = known
+        return known
+    end
+    for _, block in ipairs(FindAllOf("TextBlock") or {}) do
+        if Core.isInstance(block) then
+            local material = try(function() return block.Font.FontMaterial:GetFName():ToString() end)
+            local font = try(function() return block.Font.FontObject:GetFName():ToString() end)
+            if material == "T_UI_Text_Mat" and font == "Oldtimer-GOPpg_Font" then
+                light = block
+                return block
+            end
+        end
+    end
+end
+
+function UI.tone(block, name)
+    local color = TONES[name] or TONES.tool
+    if valid(block) then pcall(function() block:SetColorAndOpacity({ SpecifiedColor = color, ColorUseRule = 0 }) end) end
+end
+
+function UI.toolText(owner, template, label)
+    local block = UI.text(owner, UI.lightTemplate() or template, label, REST_OPACITY)
+    local size = valid(template) and try(function() return template.Font.Size end)
+    if valid(block) and type(size) == "number" then
+        pcall(function()
+            local font = block.Font
+            font.Size = size
+            block:SetFont(font)
+        end)
+    end
+    UI.tone(block, "tool")
+    return block
+end
+
 function UI.button(owner, template)
     local button = UI.make(owner, "Button")
     if not valid(button) then return nil end
@@ -151,7 +193,7 @@ function UI.overlayButton(owner, styleTemplate, content)
 end
 
 function UI.textButton(owner, styleTemplate, textTemplate, label)
-    local text = UI.text(owner, textTemplate, label)
+    local text = UI.toolText(owner, textTemplate, label)
     local root, button = UI.overlayButton(owner, styleTemplate, text)
     return { root = root, button = button, text = text }
 end
@@ -163,7 +205,8 @@ function UI.arrowButton(owner, styleTemplate, angle)
     if valid(image) and valid(texture) then
         pcall(function() image:SetBrushFromTexture(texture, false) end)
         pcall(function() image:SetDesiredSizeOverride({ X = 20, Y = 20 }) end)
-        pcall(function() image:SetColorAndOpacity({ R = 0.16, G = 0.16, B = 0.16, A = 0.85 }) end)
+        pcall(function() image:SetColorAndOpacity(TONES.tool) end)
+        pcall(function() image:SetRenderOpacity(REST_OPACITY) end)
         button:SetContent(image)
     end
     pcall(function() button:SetRenderTransformAngle(angle) end)
@@ -179,14 +222,15 @@ function UI.selector(owner, styleTemplate, textTemplate, width, label)
     box:SetWidthOverride(width)
     slot = row:AddChildToHorizontalBox(box)
     pcall(function() slot:SetVerticalAlignment(2) end)
-    local text = UI.text(owner, textTemplate, label)
+    local text = UI.toolText(owner, textTemplate, label)
     pcall(function() text:SetJustification(1) end)
-    local textSlot = box:SetContent(text)
-    pcall(function() textSlot:SetHorizontalAlignment(2) end)
+    local content, pick = UI.overlayButton(owner, styleTemplate, text)
+    local textSlot = box:SetContent(content)
+    pcall(function() textSlot:SetHorizontalAlignment(0) end)
     local nextButton = UI.arrowButton(owner, styleTemplate, 90)
     slot = row:AddChildToHorizontalBox(nextButton.button)
     pcall(function() slot:SetVerticalAlignment(2) end)
-    return { root = row, back = back, next = nextButton, text = text }
+    return { root = row, back = back, next = nextButton, text = text, pick = pick }
 end
 
 function UI.spacer(owner, fillWidth)
@@ -199,6 +243,33 @@ function UI.addFill(row, widget)
     local slot = row:AddChildToHorizontalBox(widget)
     pcall(function() slot:SetSize({ SizeRule = 1, Value = 1.0 }) end)
     return slot
+end
+
+local function addFitted(owner, row, widget, share, alignment)
+    local box = UI.make(owner, "ScaleBox")
+    if not valid(box) then return UI.addFill(row, widget) end
+    pcall(function()
+        box:SetStretch(2)
+        box:SetStretchDirection(1)
+    end)
+    local inner = box:AddChild(widget)
+    pcall(function()
+        inner:SetHorizontalAlignment(alignment)
+        inner:SetVerticalAlignment(2)
+    end)
+    local slot = row:AddChildToHorizontalBox(box)
+    pcall(function()
+        slot:SetSize({ SizeRule = 1, Value = share })
+        slot:SetVerticalAlignment(2)
+    end)
+end
+
+function UI.shareRow(owner, row, left, share)
+    local right = UI.make(owner, "HorizontalBox")
+    if not valid(right) then return row end
+    addFitted(owner, row, left, share, 1)
+    addFitted(owner, row, right, 1 - share, 3)
+    return right
 end
 
 function UI.addCentered(row, widget)
@@ -400,14 +471,24 @@ end
 function UI.hoverText(button, text, base)
     if not valid(button) or not valid(text) then return end
     local over = try(function() return button:IsHovered() end) == true
-    pcall(function() text:SetRenderOpacity(over and 1.0 or (base or 0.7)) end)
+    pcall(function() text:SetRenderOpacity(over and 1.0 or (base or REST_OPACITY)) end)
 end
 
 function UI.hoverArrow(entry)
     if not entry or not valid(entry.button) or not valid(entry.image) then return end
     local over = try(function() return entry.button:IsHovered() end) == true
-    local shade = over and 0.05 or 0.16
-    pcall(function() entry.image:SetColorAndOpacity({ R = shade, G = shade, B = shade, A = over and 1.0 or 0.85 }) end)
+    pcall(function() entry.image:SetRenderOpacity(over and 1.0 or REST_OPACITY) end)
+end
+
+function UI.glow(button)
+    pcall(function()
+        local style = button.WidgetStyle
+        for state, alpha in pairs({ Hovered = 0.12, Pressed = 0.2 }) do
+            style[state].DrawAs = 3
+            style[state].TintColor = { SpecifiedColor = { R = 1, G = 0.95, B = 0.8, A = alpha }, ColorUseRule = 0 }
+        end
+        button:SetStyle(button.WidgetStyle)
+    end)
 end
 
 function UI.setText(block, label)

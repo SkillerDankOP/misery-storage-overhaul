@@ -675,12 +675,47 @@ end
 
 local function setFilter(index)
     ui.filter = (index - 1) % #CATEGORIES + 1
-    local label = CATEGORIES[ui.filter].label
-    for _, entry in pairs(ui.windows) do UI.setText(entry.filter.text, label) end
-    if ui.column then UI.setText(ui.column.filter.text, label) end
-    Overview.setFilterLabel(label)
+    local label, tone = CATEGORIES[ui.filter].label, ui.filter == 1 and "tool" or "active"
+    local texts = { ui.column and ui.column.filter.text, Overview.filterText() }
+    for _, entry in pairs(ui.windows) do texts[#texts + 1] = entry.filter.text end
+    for _, text in pairs(texts) do
+        UI.setText(text, label)
+        UI.tone(text, tone)
+    end
     if Overview.isOpen() then Overview.render(ui.filter) end
     ui.applied = false
+end
+
+local function countInView()
+    local counts, seen = {}, {}
+    local function add(inventory)
+        if not valid(inventory) or seen[inventory:GetAddress()] then return end
+        seen[inventory:GetAddress()] = true
+        for _, item in ipairs(select(2, Core.capture(inventory)) or {}) do
+            local category = Core.categoryOf(item.id)
+            counts[category] = (counts[category] or 0) + 1
+        end
+    end
+    for _, own in ipairs(Core.ownInventories()) do add(own.inventory) end
+    for _, entry in pairs(ui.windows) do add(entry.inventory) end
+    return counts
+end
+
+local function pickFilter()
+    if ui.filter ~= 1 then return setFilter(1) end
+    local base = Overview.counts()
+    local counts, choices = base or countInView(), {}
+    for index, category in ipairs(CATEGORIES) do
+        if index > 1 and counts[index] then choices[#choices + 1] = { label = string.format("%s (%d)", category.label, counts[index]), value = index } end
+    end
+    if #choices == 0 then return end
+    Modal.open({
+        title = T("Filter"),
+        subtitle = base and T("Counts are kinds of items in base storage.") or T("Counts are items in your bags and the open container."),
+        choices = choices, value = 1, instant = true,
+        confirm = T("Close"), cancel = false,
+        onConfirm = function(index) setFilter(index) end,
+    })
 end
 
 local DIM_PER_TICK, DIM_GRID_TICKS = 16, 30
@@ -1075,6 +1110,12 @@ local FILTER_LABELS, ROLE_LABELS = {}, {}
 for _, category in ipairs(CATEGORIES) do FILTER_LABELS[#FILTER_LABELS + 1] = category.label end
 for _, role in ipairs(ROLES) do ROLE_LABELS[#ROLE_LABELS + 1] = role.label end
 
+local function filterSelector(owner, style, template)
+    local selector = UI.selector(owner, style, template, labelWidth(template, FILTER_LABELS), CATEGORIES[ui.filter].label)
+    if ui.filter ~= 1 then UI.tone(selector.text, "active") end
+    return selector
+end
+
 -- WHY: building a whole toolbar in one frame cost 22 to 25 ms on a container open; each stage below
 -- runs on its own frame, keeping its widgets in the build table until the last stage inserts them.
 local WINDOW_STAGES = {
@@ -1092,7 +1133,7 @@ local WINDOW_STAGES = {
         if not b.bar then return false end
     end,
     function(b)
-        b.filter = UI.selector(b.window, b.close, b.title, labelWidth(b.title, FILTER_LABELS), CATEGORIES[ui.filter].label)
+        b.filter = filterSelector(b.window, b.close, b.title)
         UI.addCentered(b.row, b.filter.root)
         UI.addCentered(b.row, UI.spacer(b.window, false))
     end,
@@ -1108,8 +1149,7 @@ local WINDOW_STAGES = {
     end,
     function(b)
         b.role = UI.selector(b.window, b.close, b.title, labelWidth(b.title, ROLE_LABELS), ROLES[roleIndex(Core.roleOf(b.key))].label)
-        UI.addCentered(b.buttons, b.role.root)
-        UI.addFill(b.buttons, UI.spacer(b.window, true))
+        b.buttons = UI.shareRow(b.window, b.buttons, b.role.root, 0.55)
     end,
     function(b)
         b.rename = UI.textButton(b.window, b.close, b.title, "NAME")
@@ -1170,9 +1210,8 @@ local function buildColumnToolbar(hud)
     if not valid(column) or not valid(text) or not valid(style) then return nil end
     local bar, row, plateMap = UI.panelPlate(list, panel)
     if not bar then return nil end
-    local filter = UI.selector(list, style, text, labelWidth(text, FILTER_LABELS), CATEGORIES[ui.filter].label)
-    UI.addCentered(row, filter.root)
-    UI.addFill(row, UI.spacer(list, true))
+    local filter = filterSelector(list, style, text)
+    row = UI.shareRow(list, row, filter.root, 0.42)
     local kits = UI.textButton(list, style, text, "KITS")
     UI.addCentered(row, kits.root)
     local kitsGap = UI.spacer(list, false)
@@ -1230,15 +1269,14 @@ local CONTAINER_STAGES = {
         if not b.second then return false end
     end,
     function(b)
-        b.filter = UI.selector(b.window, b.style, b.text, labelWidth(b.text, FILTER_LABELS), CATEGORIES[ui.filter].label)
+        b.filter = filterSelector(b.window, b.style, b.text)
         UI.addCentered(b.row, b.filter.root)
     end,
     function(b)
         local owner = try(function() return b.inventory:GetOwner() end)
         b.key = valid(owner) and Core.containerKey(owner) or nil
         b.role = UI.selector(b.window, b.style, b.text, labelWidth(b.text, ROLE_LABELS), ROLES[roleIndex(Core.roleOf(b.key))].label)
-        UI.addCentered(b.buttons, b.role.root)
-        UI.addFill(b.buttons, UI.spacer(b.window, true))
+        b.buttons = UI.shareRow(b.window, b.buttons, b.role.root, 0.55)
     end,
     function(b)
         b.rename = UI.textButton(b.window, b.style, b.text, "NAME")
@@ -1383,7 +1421,7 @@ local function sync()
     if not hud then return building end
     if not Overview.isBuiltFor(hud) then
         if built then return true end
-        local made = Overview.build(hud, CATEGORIES[ui.filter].label, function(template) return labelWidth(template, FILTER_LABELS) end)
+        local made = Overview.build(hud, filterSelector)
         mark("overview")
         if made then return true end
     end
@@ -1419,7 +1457,8 @@ local function stepBase(justOpened)
         list = base.scan.list
     end
     base.decided, base.scan = true, nil
-    ui.atBase = #list > 0
+    local zone = type(Hub.zone) == "function" and Hub.zone() or nil
+    ui.atBase = #list > 0 or (zone ~= nil and zone.base == true)
 end
 
 local function showBaseButtons()
@@ -1511,6 +1550,8 @@ local function pollControls()
     if Modal.isOpen() then return end
     for _, entry in pairs(ui.windows) do
         if valid(entry.window) and attended(entry, entry.bar, entry.second) then
+            if UI.pressed(entry.down, "pick", entry.filter.pick) then pickFilter() end
+            UI.hoverText(entry.filter.pick, entry.filter.text)
             if UI.pressed(entry.down, "fb", entry.filter.back.button) then setFilter(ui.filter - 1) end
             if UI.pressed(entry.down, "fn", entry.filter.next.button) then setFilter(ui.filter + 1) end
             local current = roleIndex(Core.roleOf(entry.key))
@@ -1538,6 +1579,8 @@ local function pollControls()
     end
     local column = ui.column
     if column and valid(column.list) and attended(column, column.bar) then
+        if UI.pressed(column.down, "pick", column.filter.pick) then pickFilter() end
+        UI.hoverText(column.filter.pick, column.filter.text)
         if UI.pressed(column.down, "fb", column.filter.back.button) then setFilter(ui.filter - 1) end
         if UI.pressed(column.down, "fn", column.filter.next.button) then setFilter(ui.filter + 1) end
         if UI.pressed(column.down, "kits", column.kits.button) then askKits(column.kits.text) end
@@ -1550,6 +1593,7 @@ local function pollControls()
     end
     ui.overviewHandlers = ui.overviewHandlers or {
         filter = function(direction) setFilter(ui.filter + direction) end,
+        pick = pickFilter,
         rerender = function() Overview.render(ui.filter) end,
         open = openPlace,
         take = askTake,
@@ -1584,6 +1628,7 @@ local function reportSlow(start)
     profile.count = 0
 end
 
+local WORLD_SECONDS = 0.08
 local function inventoryOpen(player) return player.InventoryOpen end
 
 local function tick()
@@ -1605,8 +1650,14 @@ local function tick()
         local world = Core.loadedWorld()
         if world ~= ui.refusedWorld then ui.refusedWorld, refused = world, {} end
     end
-    if ui.markerFrame % 10 == 0 or open ~= ui.wasOpen or (not open and Markers.busy()) then Markers.step(settings, open) mark("markers") end
-    if ui.markerFrame % 5 == 2 or open ~= ui.wasOpen then
+    local switched = open ~= ui.wasOpen
+    if switched or start - (ui.markersAt or -100) >= WORLD_SECONDS or (not open and Markers.busy()) then
+        ui.markersAt = start
+        Markers.step(settings, open)
+        mark("markers")
+    end
+    if switched or start - (ui.searchedAt or -100) >= WORLD_SECONDS then
+        ui.searchedAt = start
         Searched.step(settings, open)
         mark("searched")
     end
@@ -1651,6 +1702,14 @@ local function pollCommand()
         log("command sort: no container window")
     elseif verb == "filter" then
         setFilter(tonumber(argument) or 1)
+    elseif verb == "pick" then
+        pickFilter()
+    elseif verb == "fold" then
+        Overview.fold(tonumber(argument))
+        Overview.render(ui.filter)
+    elseif verb == "order" then
+        Overview.switchOrder()
+        Overview.render(ui.filter)
     elseif verb == "deposit" then
         if ui.column then startDeposit(ui.column.deposit.text) end
     elseif verb == "storage" then

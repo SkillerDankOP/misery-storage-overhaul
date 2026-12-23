@@ -9,32 +9,12 @@ local STEP_SECONDS, HEADER_WIDGETS_PER_STEP = 0.001, 4
 
 local state = {
     hud = nil, root = nil, list = nil, scroll = nil, summary = nil, filter = nil, tidy = nil, open = false,
-    expanded = nil, rows = {}, index = nil, edges = {}, worker = nil, light = nil, rowFont = 18,
+    expanded = nil, rows = {}, index = nil, edges = {}, worker = nil, rowFont = 18,
+    folded = {}, headers = {}, byAmount = false, order = nil,
 }
 
-local LIGHT_TEXT = "/Game/SurvivalGameKitV2/Blueprints/Widgets/BP_NoServers.BP_NoServers_C:WidgetTree.TextBlock_34"
-
-local function lightTemplate()
-    if valid(state.light) then return state.light end
-    local known = StaticFindObject(LIGHT_TEXT)
-    if valid(known) then
-        state.light = known
-        return known
-    end
-    for _, block in ipairs(FindAllOf("TextBlock") or {}) do
-        if Core.isInstance(block) then
-            local material = try(function() return block.Font.FontMaterial:GetFName():ToString() end)
-            local font = try(function() return block.Font.FontObject:GetFName():ToString() end)
-            if material == "T_UI_Text_Mat" and font == "Oldtimer-GOPpg_Font" then
-                state.light = block
-                return block
-            end
-        end
-    end
-end
-
 local function bodyText(owner, label, scale, shade)
-    local block = UI.text(owner, lightTemplate() or state.t.plateText, label, 1.0)
+    local block = UI.text(owner, UI.lightTemplate() or state.t.plateText, label, 1.0)
     if not valid(block) then return nil end
     pcall(function()
         local font = block.Font
@@ -160,7 +140,8 @@ local function searchBox(hud, t)
     local box = plate and UI.make(hud, "EditableTextBox")
     if not valid(box) then return nil end
     if valid(t.textBox) then UI.copyStyle(box, t.textBox) end
-    local font = UI.structValue(t.plateText, "Font", "font")
+    local model = UI.toolText(hud, t.plateText, "")
+    local font = UI.structValue(model or t.plateText, "Font", "font")
     pcall(function()
         local style = box.WidgetStyle
         for _, key in ipairs(BACKGROUNDS) do style[key].DrawAs = 0 end
@@ -171,7 +152,7 @@ local function searchBox(hud, t)
         end
         box.WidgetStyle = style
     end)
-    local color = UI.structValue(t.plateText, "ColorAndOpacity", "slateColor")
+    local color = UI.structValue(model or t.plateText, "ColorAndOpacity", "slateColor")
     if color then pcall(function() box:SetForegroundColor(color.SpecifiedColor) end) end
     pcall(function() box:SetHintText(FText(T("SEARCH"))) end)
     pcall(function() box:SetJustification(0) end)
@@ -183,7 +164,9 @@ local function searchBox(hud, t)
     end
     local inset = title and UI.structValue(try(function() return title.Slot end), "Padding", "margin")
     if inset then pcall(function() slot:SetPadding(inset) end) end
-    return { plate = plate, box = box }
+    local order = UI.textButton(hud, t.buttonStyle, t.plateText, state.byAmount and "BY AMOUNT" or "BY NAME")
+    UI.addCentered(row, order.root)
+    return { plate = plate, box = box, order = order }
 end
 
 -- WHY: the whole overview took 8 ms in the frame after the first inventory open; each stage runs on its
@@ -208,13 +191,12 @@ local BUILD_STAGES = {
     function(b)
         b.bar, b.row = UI.panelPlate(b.hud, b.t.panel)
         if not b.bar then return end
-        b.filter = UI.selector(b.hud, b.t.buttonStyle, b.t.plateText, b.filterWidth(b.t.plateText), b.filterLabel)
-        UI.addCentered(b.row, b.filter.root)
-        UI.addFill(b.row, UI.spacer(b.hud, true))
+        b.filter = b.makeFilter(b.hud, b.t.buttonStyle, b.t.plateText)
+        b.row = UI.shareRow(b.hud, b.row, b.filter.root, 0.5)
     end,
     function(b)
         if not b.bar then return end
-        b.summary = UI.text(b.hud, b.t.plateText, "")
+        b.summary = UI.toolText(b.hud, b.t.plateText, "")
         UI.addCentered(b.row, b.summary)
         UI.addCentered(b.row, UI.spacer(b.hud, false))
         b.tidy = UI.textButton(b.hud, b.t.buttonStyle, b.t.plateText, "TIDY")
@@ -253,13 +235,13 @@ local BUILD_STAGES = {
     end,
 }
 
-function Overview.build(hud, filterLabel, filterWidth)
+function Overview.build(hud, makeFilter)
     local b = state.building
     if not b or not valid(b.hud) or b.hud:GetAddress() ~= hud:GetAddress() then
         b = { hud = hud, at = 1 }
         state.building = b
     end
-    b.filterLabel, b.filterWidth = filterLabel, filterWidth
+    b.makeFilter = makeFilter
     if b.at > 1 and not UI.allAlive(b) then
         state.building = nil
         return false
@@ -345,6 +327,47 @@ local function scrollOffset()
     return valid(state.scroll) and try(function() return state.scroll:GetScrollOffset() end) or 0
 end
 
+local function byAmount(a, b)
+    if a.category ~= b.category then return a.category < b.category end
+    if a.total ~= b.total then return a.total > b.total end
+    return a.name:lower() < b.name:lower()
+end
+
+local function sortedItems()
+    if not state.byAmount then return state.index.items end
+    if state.order and state.order.index == state.index then return state.order end
+    local list = { index = state.index }
+    for position, record in ipairs(state.index.items) do list[position] = record end
+    table.sort(list, byAmount)
+    state.order = list
+    return list
+end
+
+local function addRecord(record, inset)
+    local hud = state.hud
+    local row = UI.make(hud, "HorizontalBox")
+    local image = icon(hud, record.id)
+    if image then
+        local imageSlot = UI.addCentered(row, image)
+        pcall(function() imageSlot:SetPadding({ Left = 0, Top = 0, Right = inset, Bottom = 0 }) end)
+    end
+    local name = bodyText(hud, record.name, 1, 0.8)
+    pcall(function() name:SetTextOverflowPolicy(1) end)
+    local nameSlot = UI.addFill(row, name)
+    pcall(function() nameSlot:SetVerticalAlignment(2) end)
+    UI.addCentered(row, bodyText(hud, T("x%d  in %d", record.total, #record.places), 1, 0.6))
+    local rowRoot, button = UI.overlayButton(hud, state.t.buttonStyle, row)
+    UI.glow(button)
+    addLine(rowRoot, { Left = inset, Top = inset * 0.25, Right = inset * 2, Bottom = 0 })
+    local entry = { record = record, button = button, down = {}, root = rowRoot }
+    state.rows[#state.rows + 1] = entry
+    if state.expanded == record.id then
+        local lines, padding = placeLines(entry)
+        for _, line in ipairs(lines) do addLine(line.root, padding) end
+        entry.places = lines
+    end
+end
+
 local function renderWorker(filter, keepScroll)
     local hud = state.hud
     local inset = state.rowFont * 0.6
@@ -352,14 +375,16 @@ local function renderWorker(filter, keepScroll)
     local shownCategory, built, count, position = nil, 0, {}, 1
     local records = {}
     local query = (state.query or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
-    for _, record in ipairs(state.index.items) do
+    local foldable = filter == 1 and query == ""
+    for _, record in ipairs(sortedItems()) do
         if (filter == 1 or record.category == filter) and (query == "" or record.name:lower():find(query, 1, true)) then
-            count[record.category] = (count[record.category] or 0) + 1
-            records[#records + 1] = record
+            local seen = count[record.category] or 0
+            count[record.category] = seen + 1
+            if seen == 0 or not (foldable and state.folded[record.category]) then records[#records + 1] = record end
         end
     end
     UI.clear(state.list)
-    state.rows = {}
+    state.rows, state.headers = {}, {}
     UI.setText(state.summary, T("%d IN BASE", #(state.index.containers or {})))
     local heading
     return function()
@@ -367,37 +392,31 @@ local function renderWorker(filter, keepScroll)
         while position <= #records do
             local record = records[position]
             if record.category ~= shownCategory then
-                heading = heading or UI.panelHeaderSteps(hud, state.t.panel, Core.CATEGORIES[record.category].label, tostring(count[record.category]))
+                local tally = tostring(count[record.category])
+                if foldable then tally = tally .. (state.folded[record.category] and "  +" or "  -") end
+                heading = heading or UI.panelHeaderSteps(hud, state.t.panel, Core.CATEGORIES[record.category].label, tally)
                 local done, header = true, nil
                 if heading then done, header = heading(HEADER_WIDGETS_PER_STEP) end
                 if not done then return false end
                 heading, shownCategory = nil, record.category
+                if header and foldable then
+                    local button
+                    header, button = UI.overlayButton(hud, state.t.buttonStyle, header)
+                    UI.glow(button)
+                    state.headers[#state.headers + 1] = { button = button, category = record.category, down = {} }
+                end
                 if header then addLine(header, { Left = 0, Top = inset, Right = 0, Bottom = inset * 0.5 }) end
+                if foldable and state.folded[record.category] then
+                    position, built = position + 1, built + 1
+                    goto continue
+                end
                 if os.clock() - started >= STEP_SECONDS then break end
             end
             position = position + 1
-            local row = UI.make(hud, "HorizontalBox")
-            local image = icon(hud, record.id)
-            if image then
-                local imageSlot = UI.addCentered(row, image)
-                pcall(function() imageSlot:SetPadding({ Left = 0, Top = 0, Right = inset, Bottom = 0 }) end)
-            end
-            local name = bodyText(hud, record.name, 1, 0.8)
-            pcall(function() name:SetTextOverflowPolicy(1) end)
-            local nameSlot = UI.addFill(row, name)
-            pcall(function() nameSlot:SetVerticalAlignment(2) end)
-            UI.addCentered(row, bodyText(hud, T("x%d  in %d", record.total, #record.places), 1, 0.6))
-            local rowRoot, button = UI.overlayButton(hud, state.t.buttonStyle, row)
-            addLine(rowRoot, { Left = inset, Top = inset * 0.25, Right = inset * 2, Bottom = 0 })
-            local entry = { record = record, button = button, down = {}, root = rowRoot }
-            state.rows[#state.rows + 1] = entry
-            if state.expanded == record.id then
-                local lines, padding = placeLines(entry)
-                for _, line in ipairs(lines) do addLine(line.root, padding) end
-                entry.places = lines
-            end
+            addRecord(record, inset)
             built = built + 1
             if os.clock() - started >= STEP_SECONDS then break end
+            ::continue::
         end
         if keep > 0 and valid(state.scroll) then pcall(function() state.scroll:SetScrollOffset(keep) end) end
         if position > #records then
@@ -537,8 +556,20 @@ local function pollQuery(actions)
     end
 end
 
-function Overview.setFilterLabel(label)
-    if state.filter then UI.setText(state.filter.text, label) end
+function Overview.filterText() return state.filter and state.filter.text end
+
+function Overview.counts()
+    if not Overview.isOpen() or not state.index then return nil end
+    local counts = {}
+    for _, record in ipairs(state.index.items) do counts[record.category] = (counts[record.category] or 0) + 1 end
+    return counts
+end
+
+function Overview.fold(category) state.folded[category] = not state.folded[category] or nil end
+
+function Overview.switchOrder()
+    state.byAmount = not state.byAmount
+    if state.search and state.search.order then UI.setText(state.search.order.text, state.byAmount and "BY AMOUNT" or "BY NAME") end
 end
 
 function Overview.poll(actions)
@@ -547,8 +578,18 @@ function Overview.poll(actions)
     if state.filter then
         if UI.pressed(state.edges, "filterBack", state.filter.back.button) then actions.filter(-1) end
         if UI.pressed(state.edges, "filterNext", state.filter.next.button) then actions.filter(1) end
+        if UI.pressed(state.edges, "filterPick", state.filter.pick) then actions.pick() end
         UI.hoverArrow(state.filter.back)
         UI.hoverArrow(state.filter.next)
+        UI.hoverText(state.filter.pick, state.filter.text)
+    end
+    local order = state.search and state.search.order
+    if order then
+        if UI.pressed(state.edges, "order", order.button) then
+            Overview.switchOrder()
+            actions.rerender()
+        end
+        UI.hoverText(order.button, order.text)
     end
     if state.tidy then
         if UI.pressed(state.edges, "tidy", state.tidy.button) then actions.tidy(state.tidy.text) end
@@ -559,6 +600,14 @@ function Overview.poll(actions)
     local hovered = try(function() return state.root:IsHovered() end) ~= false
     if not hovered and not state.edges.listDown then return end
     state.edges.listDown = false
+    for _, header in ipairs(state.headers) do
+        if UI.pressed(header.down, "fold", header.button) then
+            Overview.fold(header.category)
+            actions.rerender()
+            return
+        end
+        if header.down.fold then state.edges.listDown = true end
+    end
     for _, entry in ipairs(state.rows) do
         if UI.pressed(entry.down, "row", entry.button) then
             if not toggle(entry) then actions.rerender() end

@@ -6,7 +6,7 @@ local Searched = {}
 local valid, try = Core.valid, Core.try
 
 local SCAN_PER_STEP, RESCAN_SECONDS, REFRESH_SECONDS, CREATES_PER_STEP, OPACITY, DISCOVERY_MARGIN = 40, 5, 60, 1, 0.6, 1500
-local UNSEARCHED_OPACITY, SEE_SECONDS = 0.4, 0.2
+local UNSEARCHED_OPACITY, SEE_SECONDS = 0.4, 0.1
 
 local state = { slot = nil, keys = {}, opened = {}, scan = nil, scannedAt = -100, list = {}, active = {} }
 
