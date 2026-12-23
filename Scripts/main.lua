@@ -125,29 +125,38 @@ local function mergePair(items, skip)
     end
 end
 
-local function returnParked(target, steps, failedIndex)
-    if not valid(target) then return end
-    for index = failedIndex - 1, 1, -1 do
-        local step = steps[index]
-        if valid(step.to) and step.to:GetAddress() ~= target:GetAddress() then
-            local state = Core.rootState(step.to, step.toRoot)
-            if state and state.occupied and state.root == step.toRoot and state.id == step.id then
-                local grid, items, occupied = Core.capture(target)
-                if grid then
-                    local item = { key = "back", w = 1, h = 1, rotated = state.rotated }
-                    for _, candidate in ipairs(select(2, Core.capture(step.to)) or {}) do
-                        if candidate.root == step.toRoot then item = candidate end
-                    end
-                    local root, rotated = Plan.findFree(grid, occupied, item)
-                    local player = Core.playerInventory()
-                    if root and valid(player) then
-                        player:ServerMoveItem(Core.slot(step.to, step.toRoot), Core.slot(target, root), rotated, false, 0)
-                        Core.touch(step.to)
-                        Core.touch(target)
-                    end
-                end
+local returnedCount = 0
+
+local function holds(inventory, root, id)
+    local state = valid(inventory) and Core.rootState(inventory, root)
+    return state ~= nil and state.occupied and state.root == root and state.id == id
+end
+
+-- WHY: a stopped sort may leave items parked in the player's bags while the container has no free cell for them;
+-- undoing the finished moves newest first frees each item's old cell before the item goes back into it.
+local function undoStepper(player, steps, failedIndex, guest, detail)
+    local limit, position, current, readyAt = Jobs.confirmSeconds(guest), failedIndex - 1, nil, 0
+    return function()
+        if not valid(player) then return "failed", detail end
+        local now = os.clock()
+        if current then
+            if not holds(current.from, current.fromRoot, current.id) and now - current.sentAt <= limit then return "running" end
+            current, readyAt = nil, guest and now + Jobs.GUEST_SETTLE_SECONDS or 0
+        end
+        if now < readyAt then return "running" end
+        while position >= 1 do
+            local step = steps[position]
+            position = position - 1
+            if holds(step.to, step.toRoot, step.id) and valid(step.from) then
+                player:ServerMoveItem(Core.slot(step.to, step.toRoot), Core.slot(step.from, step.fromRoot), step.fromRotated == true, false, 0)
+                Core.touch(step.to)
+                Core.touch(step.from)
+                current = { from = step.from, fromRoot = step.fromRoot, id = step.id, sentAt = now }
+                returnedCount = returnedCount + 1
+                return "running"
             end
         end
+        return "failed", detail
     end
 end
 
@@ -163,31 +172,35 @@ end
 
 local function sortStepper(target, player)
     local phase = settings.merge_stacks and "merge" or "plan"
-    local skip, mergeSteps, pending, sequence = {}, 0, nil, nil
+    local skip, mergeSteps, pending, sequence, readyAt, aborted = {}, 0, nil, nil, 0, nil
+    local guest = Core.guest()
+    local limit = Jobs.confirmSeconds(guest)
     return function()
         if not valid(target) then return "failed", "container vanished" end
         if phase == "merge" then
             local grid, captured = Core.capture(target)
             if not grid then return "failed", captured end
             local items = unlocked(target, captured)
+            local now = os.clock()
             if pending then
-                pending.waited = pending.waited + 1
                 local total = 0
                 for _, item in ipairs(items) do if item.id == pending.id then total = total + item.amount end end
                 if total ~= pending.total then return "failed", "merge changed the total of " .. pending.id end
                 local source = Core.rootState(target, pending.from)
                 local moved = not (source and source.occupied and source.root == pending.from and source.id == pending.id and source.amount == pending.amount)
                 if moved then pending = nil
-                elseif pending.waited > 120 then skip[pending.id] = true; pending = nil
+                elseif now - pending.sentAt > limit then skip[pending.id] = true; pending = nil
                 else return "running" end
+                if guest then readyAt = now + Jobs.GUEST_SETTLE_SECONDS end
             end
+            if now < readyAt then return "running" end
             mergeSteps = mergeSteps + 1
             local id, source, destination = mergePair(items, skip)
             if not id or mergeSteps > 200 then phase = "plan"; return "running" end
             local total = 0
             for _, item in ipairs(items) do if item.id == id then total = total + item.amount end end
             if not valid(player) then return "failed", "player vanished" end
-            pending = { id = id, from = source.root, amount = source.amount, total = total, waited = 0 }
+            pending = { id = id, from = source.root, amount = source.amount, total = total, sentAt = now }
             player:ServerMoveItem(Core.slot(target, source.root), Core.slot(target, destination.root), source.rotated, false, 0)
             Core.touch(target)
             return "running"
@@ -225,12 +238,19 @@ local function sortStepper(target, player)
             log(string.format("sorting %d items with %d moves (%s)", #items, #moves, settings.sort_mode))
             sequence = Jobs.sequence(player, steps, {
                 doneMessage = "SORTED",
-                onAbort = function(index) returnParked(target, steps, index) end,
+                onAbort = function(index) aborted = { steps = steps, index = index } end,
             })
             phase = "moves"
             return "running"
         end
-        return sequence()
+        local status, detail = sequence()
+        if status == "failed" and aborted then
+            log("sort stopped (" .. tostring(detail) .. "); undoing its moves")
+            sequence, phase = undoStepper(player, aborted.steps, aborted.index, guest, detail), "undo"
+            aborted = nil
+            return "running"
+        end
+        return status, detail
     end
 end
 
@@ -783,7 +803,12 @@ end
 local function startSort(target, text)
     local player = Core.playerInventory()
     if not valid(player) or not valid(target) then return end
-    if not Jobs.start(sortStepper(target, player), reporter(text, "SORT"), "sort") then flash(text, "BUSY", "SORT", 60) end
+    local report = reporter(text, "SORT")
+    local function track(message)
+        if message ~= "WORKING" then ui.sorts = message end
+        report(message)
+    end
+    if not Jobs.start(sortStepper(target, player), track, "sort") then flash(text, "BUSY", "SORT", 60) end
 end
 
 local function startDeposit(text)
@@ -1702,6 +1727,12 @@ local function pollCommand()
         log("command sort: no container window")
     elseif verb == "filter" then
         setFilter(tonumber(argument) or 1)
+    elseif verb == "guest" then
+        Core.forceGuest = argument == "on"
+        log("command guest " .. tostring(Core.forceGuest))
+    elseif verb == "stopat" then
+        Jobs.stopAt = tonumber(argument)
+        log("command stopat " .. tostring(Jobs.stopAt))
     elseif verb == "pick" then
         pickFilter()
     elseif verb == "fold" then
@@ -1855,17 +1886,21 @@ local function sharedContainers(radius)
 end
 
 local function debugState()
-    local windows = 0
-    for _ in pairs(ui.windows) do windows = windows + 1 end
-    local locks = 0
+    local windows, windowItems = 0, 0
+    for _, entry in pairs(ui.windows) do
+        windows = windows + 1
+        windowItems = windowItems + #(select(2, Core.capture(entry.inventory)) or {})
+    end
+    local locks, bagItems = 0, 0
     for _, bag in ipairs(Core.ownInventories()) do
         for _ in pairs(Core.lockedCells(bag.inventory)) do locks = locks + 1 end
+        bagItems = bagItems + #(select(2, Core.capture(bag.inventory)) or {})
     end
     return {
         markers = Markers.debug(), searched = Searched.debug(), toolbars = windows, locks = locks, slot = Core.saveSlot(),
         overview = Overview.debug(), filter = ui.filter, kits = #Kits.list(), atBase = ui.atBase,
         baseButtons = ui.column and ui.column.baseShown, carried = Kits.carried(),
-        actions = Hub.actions and Hub.actions.debug(),
+        actions = Hub.actions and Hub.actions.debug(), guest = Core.guest(), busy = Jobs.busy(), sorts = ui.sorts, returned = returnedCount, windowItems = windowItems, bagItems = bagItems,
     }
 end
 

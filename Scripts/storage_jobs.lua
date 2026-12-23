@@ -51,9 +51,18 @@ local function combinedTotal(step)
     return total
 end
 
+-- WHY: a co-op guest sees each move only after a round trip, and the game's slot redraws arrive apart from the
+-- data; waiting by time and pausing after each move keeps a guest's moves as far apart as a player's own.
+local CONFIRM_SECONDS, GUEST_CONFIRM_SECONDS, GUEST_SETTLE_SECONDS = 1, 8, 0.3
+Jobs.GUEST_SETTLE_SECONDS = GUEST_SETTLE_SECONDS
+
+function Jobs.confirmSeconds(guest) return guest and GUEST_CONFIRM_SECONDS or CONFIRM_SECONDS end
+
 function Jobs.sequence(player, steps, options)
     options = options or {}
-    local index, waited, before, skipped = 1, 0, nil, 0
+    local guest = Core.guest()
+    local limit = Jobs.confirmSeconds(guest)
+    local index, sentAt, before, skipped, readyAt = 1, nil, nil, 0, 0
     return function()
         local step = steps[index]
         if not step then
@@ -62,7 +71,14 @@ function Jobs.sequence(player, steps, options)
             return "done", message
         end
         if not valid(player) or not valid(step.from) or not valid(step.to) then return "failed", "inventory vanished" end
-        if waited == 0 then
+        local now = os.clock()
+        if not sentAt then
+            if now < readyAt then return "running" end
+            if Jobs.stopAt == index then
+                Jobs.stopAt = nil
+                if options.onAbort then options.onAbort(index) end
+                return "failed", "stopped for a test at step " .. index
+            end
             local source = Core.rootState(step.from, step.fromRoot)
             if not (source and source.occupied and source.root == step.fromRoot and source.id == step.id) then
                 if options.onAbort then options.onAbort(index) end
@@ -77,11 +93,12 @@ function Jobs.sequence(player, steps, options)
                 end
                 before = { amount = source.amount }
             end
+            step.fromRotated = source.rotated == true
             player:ServerMoveItem(Core.slot(step.from, step.fromRoot), Core.slot(step.to, step.toRoot), step.rotated == true, step.kind == "split", 0)
             Core.touch(step.from)
             Core.touch(step.to)
+            sentAt = now
         end
-        waited = waited + 1
         local finished = false
         if step.kind == "split" then
             local landed = Core.rootState(step.to, step.toRoot)
@@ -100,13 +117,15 @@ function Jobs.sequence(player, steps, options)
             finished = placed(step)
         end
         if finished then
-            index, waited = index + 1, 0
+            index, sentAt = index + 1, nil
+            if guest then readyAt = now + GUEST_SETTLE_SECONDS end
             if options.onStep then options.onStep(index - 1, #steps) end
-        elseif waited > 120 then
+        elseif now - sentAt > limit then
             if step.optional or options.onRefused then
                 if options.onRefused then options.onRefused(step) end
                 print(string.format("[MiseryStorage] refused %s -> %s@%d, skipped\n", step.id, Core.containerName(step.to), step.toRoot))
-                index, waited, skipped = index + 1, 0, skipped + 1
+                index, sentAt, skipped = index + 1, nil, skipped + 1
+                if guest then readyAt = now + GUEST_SETTLE_SECONDS end
             else
                 if options.onAbort then options.onAbort(index) end
                 local landed = Core.rootState(step.to, step.toRoot) or {}

@@ -534,6 +534,22 @@ function Core.baseContainers(radiusMeters)
     return scan.list
 end
 
+local guestOf = { address = nil, guest = false }
+Core.forceGuest = false
+
+function Core.guest()
+    if Core.forceGuest then return true end
+    local player = Core.playerInventory()
+    if not valid(player) then return false end
+    local address = player:GetAddress()
+    if guestOf.address ~= address then
+        local kismet = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+        local server = valid(kismet) and try(function() return kismet:IsServer(player) end)
+        guestOf.address, guestOf.guest = address, server == false
+    end
+    return guestOf.guest
+end
+
 function Core.slot(inventory, index)
     return { [Key.slotInventory] = inventory, [Key.slotIndex] = index }
 end
