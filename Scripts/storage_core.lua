@@ -49,13 +49,7 @@ end
 
 local EXCLUDED_OWNERS = { BP_DungeonDoor_C = true }
 
-local function callIsValid(object) return object:IsValid() end
-
-function Core.valid(object)
-    if object == nil then return false end
-    local ok, result = pcall(callIsValid, object)
-    return ok and result == true
-end
+Core.valid = Hub.ui.valid
 local valid = Core.valid
 
 function Core.try(fn, ...)

@@ -15,16 +15,21 @@ function UI.own(widget)
     if ownedSince >= OWNED_SWEEP then
         ownedSince = 0
         for address, owned in pairs(UI.owned) do
-            if not valid(owned) then UI.owned[address] = nil end
+            if not valid(owned.widget) then UI.owned[address] = nil end
         end
     end
-    UI.owned[widget:GetAddress()] = widget
+    UI.owned[widget:GetAddress()] = { widget = widget, name = MiseryUI.nameOf(widget) }
     return widget
+end
+
+local function isOwned(widget)
+    local owned = UI.owned[widget:GetAddress()]
+    return owned ~= nil and owned.name == MiseryUI.nameOf(widget)
 end
 
 local function skipOwned(extra)
     return function(node, name, kind)
-        if valid(node) and valid(UI.owned[node:GetAddress()]) then return true end
+        if valid(node) and isOwned(node) then return true end
         return extra and extra(node, name, kind) or false
     end
 end
@@ -350,7 +355,7 @@ local function clearLayers(overlay)
     local key = overlay:GetAddress()
     if layers[key] then UI.removeLayer(layers[key]) end
     for _, child in ipairs(MiseryUI.children(overlay)) do
-        if valid(UI.owned[child:GetAddress()]) then pcall(function() child:RemoveFromParent() end) end
+        if isOwned(child) then pcall(function() child:RemoveFromParent() end) end
     end
 end
 
@@ -444,7 +449,7 @@ function UI.stackInside(owner, box, rows)
         if not valid(row) then return nil end
     end
     local content = valid(box) and try(function() return box:GetChildAt(0) end)
-    if not valid(content) or valid(UI.owned[content:GetAddress()]) or holdsUserWidget(content) then return nil end
+    if not valid(content) or isOwned(content) or holdsUserWidget(content) then return nil end
     local stack = UI.make(owner, "VerticalBox")
     if not valid(stack) then return nil end
     pcall(function() box:RemoveChildAt(0) end)
