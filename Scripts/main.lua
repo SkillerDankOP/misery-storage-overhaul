@@ -132,8 +132,6 @@ local function holds(inventory, root, id)
     return state ~= nil and state.occupied and state.root == root and state.id == id
 end
 
--- WHY: a stopped sort may leave items parked in the player's bags while the container has no free cell for them;
--- undoing the finished moves newest first frees each item's old cell before the item goes back into it.
 local function undoStepper(player, steps, failedIndex, guest, detail)
     local limit, position, current, readyAt = Jobs.confirmSeconds(guest), failedIndex - 1, nil, 0
     return function()
@@ -1141,8 +1139,6 @@ local function filterSelector(owner, style, template)
     return selector
 end
 
--- WHY: building a whole toolbar in one frame cost 22 to 25 ms on a container open; each stage below
--- runs on its own frame, keeping its widgets in the build table until the last stage inserts them.
 local WINDOW_STAGES = {
     function(b)
         local window = b.window

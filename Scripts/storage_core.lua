@@ -64,8 +64,6 @@ function Core.try(fn, ...)
 end
 local try = Core.try
 
--- WHY: every UFunction call or object read allocates about 250 bytes of shared Lua garbage, but flag checks
--- allocate none: CDOs and their subobjects carry these flags, and widgets loaded from assets are never shown.
 local DEFAULT_FLAGS, LOADED_FLAG = 0x10 | 0x20 | 0x40000, 0x80000
 local function hasFlags(object, flags) return object:HasAnyFlags(flags) end
 local function fullName(object) return object:GetFullName() end
@@ -302,8 +300,6 @@ function Core.totalOf(inventory, id)
     return total
 end
 
--- WHY: inventory update hooks fire inside the mod's own ServerMoveItem calls and nested UE4SS hook dispatch
--- crashes natively; markers redraw only with the menu closed, so moves and menu closes bump versions instead.
 local versions = {}
 
 function Core.touch(inventory)

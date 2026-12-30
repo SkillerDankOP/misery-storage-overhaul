@@ -121,8 +121,6 @@ end
 
 function Locks.refresh(panels)
     sweep()
-    -- WHY: each prune reads a whole bag (3 to 11 ms with every locked bag in one frame); its 1.5 s gate
-    -- rotates the bags, so one capture per refresh keeps the cost to a single bag.
     for _, entry in ipairs(panels) do
         if valid(entry.inventory) and Core.isOwn(entry.inventory) and prune(entry.inventory, Core.lockedCells(entry.inventory)) then break end
     end

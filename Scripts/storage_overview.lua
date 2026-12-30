@@ -169,8 +169,6 @@ local function searchBox(hud, t)
     return { plate = plate, box = box, order = order }
 end
 
--- WHY: the whole overview took 8 ms in the frame after the first inventory open; each stage runs on its
--- own frame and the tree joins the HUD canvas only in the last one, so a half-built overview never shows.
 local BUILD_STAGES = {
     function(b)
         local t = templates(b.hud)
@@ -474,8 +472,6 @@ function Overview.show(radius, filter)
     Overview.refresh(radius, filter)
 end
 
--- WHY: the anchor is the external equipment panel (mannequins); restoring it after the game closed the
--- inventory left that panel on screen with no way to close it, so a closing inventory keeps the game's state.
 function Overview.hide(inventoryClosed)
     if valid(state.root) then state.root:SetVisibility(1) end
     local anchor = state.t and state.t.anchor

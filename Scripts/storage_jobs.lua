@@ -51,8 +51,6 @@ local function combinedTotal(step)
     return total
 end
 
--- WHY: a co-op guest sees each move only after a round trip, and the game's slot redraws arrive apart from the
--- data; waiting by time and pausing after each move keeps a guest's moves as far apart as a player's own.
 local CONFIRM_SECONDS, GUEST_CONFIRM_SECONDS, GUEST_SETTLE_SECONDS = 1, 8, 0.3
 Jobs.GUEST_SETTLE_SECONDS = GUEST_SETTLE_SECONDS
 
